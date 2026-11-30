@@ -90,6 +90,9 @@ class Settings:
     dev_auth: bool = _bool("DEV_AUTH", not IS_PRODUCTION)
     # Spawn the Pipecat bot for each call. Off = calls work but nothing is extracted.
     bots_enabled: bool = _bool("BOTS_ENABLED", True)
+    # Calls from the app to ordinary mobile / landline numbers (GSM). Off until a calling number
+    # (Daily dial-out caller ID) is set up; the app shows "coming soon" meanwhile.
+    pstn_enabled: bool = _bool("PSTN_ENABLED", False)
 
     # Firebase Cloud Messaging (HTTP v1) for ringing devices.
     fcm_project_id: str = os.getenv("FCM_PROJECT_ID", "")

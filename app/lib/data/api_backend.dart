@@ -16,14 +16,15 @@ class ApiBackend extends Backend {
   final Future<String> Function() token;
   final _http = http.Client();
 
-  Future<dynamic> _req(String method, String path, {Object? body, Map<String, String>? query}) async {
+  Future<dynamic> _req(String method, String path,
+      {Object? body, Map<String, String>? query, Duration timeout = const Duration(seconds: 20)}) async {
     final uri = Uri.parse('$baseUrl$path').replace(queryParameters: query);
     final headers = {'Authorization': 'Bearer ${await token()}', 'Content-Type': 'application/json'};
     final req = http.Request(method, uri)..headers.addAll(headers);
     if (body != null) req.body = jsonEncode(body);
     final http.Response res;
     try {
-      res = await http.Response.fromStream(await _http.send(req).timeout(const Duration(seconds: 20)));
+      res = await http.Response.fromStream(await _http.send(req).timeout(timeout));
     } on TimeoutException {
       throw ApiException(0, 'The server took too long to respond. Check your connection.');
     } on http.ClientException {
@@ -52,6 +53,7 @@ class ApiBackend extends Backend {
         mode: j['mode'] == 'corporate' ? AppMode.corporate : AppMode.personal,
         membership: j['membership'] == null ? null : Membership.fromJson(j['membership']),
         organization: j['organization'] == null ? null : Organization.fromJson(j['organization']),
+        pstnCalls: (j['features'] as Map?)?['pstn_calls'] == true,
       );
 
   @override
@@ -196,13 +198,17 @@ class ApiBackend extends Backend {
 
   @override
   Future<List<(MemberCredentials?, String?, String)>> addMembers(List<Map<String, dynamic>> members) async {
-    final j = await _req('POST', '/v1/org/members/bulk', body: {'members': members});
-    return [
-      for (final r in j['results'] as List)
-        r['ok'] == true
+    final out = <(MemberCredentials?, String?, String)>[];
+    for (var i = 0; i < members.length; i += 50) {     // batches, each well within the timeout
+      final j = await _req('POST', '/v1/org/members/bulk',
+          body: {'members': members.sublist(i, (i + 50).clamp(0, members.length))}, timeout: const Duration(seconds: 60));
+      for (final r in j['results'] as List) {
+        out.add(r['ok'] == true
             ? (_creds(r, j['corp_code']), null, r['member']['full_name'] as String)
-            : (null, '${r['error']}', '${r['full_name']}')
-    ];
+            : (null, '${r['error']}', '${r['full_name']}'));
+      }
+    }
+    return out;
   }
 
   @override
@@ -238,10 +244,12 @@ class ApiBackend extends Backend {
   @override
   Future<({int imported, int skipped, int onApp})> importContacts(List<Map<String, dynamic>> contacts) async {
     var imported = 0, skipped = 0, onApp = 0;
-    // The server takes up to 5,000 per request; big address books go in chunks.
-    for (var i = 0; i < contacts.length; i += 2000) {
-      final chunk = contacts.sublist(i, (i + 2000).clamp(0, contacts.length));
-      final r = await _req('POST', '/v1/contacts/import', body: {'contacts': chunk, 'default_region': 'NG'});
+    // Small chunks so each request finishes well within the timeout, even for 10,000+ contacts.
+    // The first chunk also re-links earlier imports to people who have joined since.
+    for (var i = 0; i < contacts.length; i += 500) {
+      final chunk = contacts.sublist(i, (i + 500).clamp(0, contacts.length));
+      final r = await _req('POST', '/v1/contacts/import',
+          body: {'contacts': chunk, 'default_region': 'NG', 'relink': i == 0}, timeout: const Duration(seconds: 90));
       imported += r['imported'] as int;
       skipped += r['skipped'] as int;
       onApp = r['on_app'] as int; // already the total across the user's contacts

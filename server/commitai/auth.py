@@ -61,8 +61,9 @@ CurrentUser = Depends(current_user)
 InternalOnly = Depends(internal_only)
 
 
-def hash_pin(pin: str) -> str:
-    return bcrypt.hashpw(pin.encode(), bcrypt.gensalt()).decode()
+def hash_pin(pin: str, rounds: int = 12) -> str:
+    # One-time PINs (must be changed at first sign-in) use rounds=10 so adding a list of staff stays fast.
+    return bcrypt.hashpw(pin.encode(), bcrypt.gensalt(rounds=rounds)).decode()
 
 
 def check_pin(pin: str, pin_hash: str | None) -> bool:

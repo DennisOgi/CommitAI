@@ -22,24 +22,30 @@ Future<void> showPersonSheet(
   String? callId,
   bool callHasDetail = false,
   bool isClient = false,
-}) =>
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (_) => _PersonSheet(
-        name: name,
-        phone: phone,
-        userId: userId,
-        contactId: contactId,
-        callId: callId,
-        callHasDetail: callHasDetail,
-        isClient: isClient,
-      ),
-    );
+}) {
+  // Loaded once per opening (not on every rebuild while the sheet is dragged).
+  final b = AppScope.read(context).backend!;
+  Future<(List<Commitment>, List<CallRecord>)> data() async => (await b.commitments(), await b.calls());
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (_) => _PersonSheet(
+      data: data(),
+      name: name,
+      phone: phone,
+      userId: userId,
+      contactId: contactId,
+      callId: callId,
+      callHasDetail: callHasDetail,
+      isClient: isClient,
+    ),
+  );
+}
 
 class _PersonSheet extends StatelessWidget {
   const _PersonSheet({
+    required this.data,
     required this.name,
     this.phone,
     this.userId,
@@ -48,6 +54,7 @@ class _PersonSheet extends StatelessWidget {
     this.callHasDetail = false,
     this.isClient = false,
   });
+  final Future<(List<Commitment>, List<CallRecord>)> data;
   final String name;
   final String? phone;
   final String? userId;
@@ -94,7 +101,7 @@ class _PersonSheet extends StatelessWidget {
               placeCall(context, name: name, calleeUserId: userId, contactId: contactId, isClient: isClient);
             }),
           if (phone != null)
-            _Action(Icons.call_rounded, 'Call', () {
+            _Action(Icons.call_rounded, app.pstnCalls || userId != null ? 'Call' : 'Call (soon)', () {
               close();
               placeCall(context, name: name, pstn: true, phone: phone, contactId: contactId, isClient: isClient);
             }),
@@ -103,15 +110,27 @@ class _PersonSheet extends StatelessWidget {
         ]),
         const SizedBox(height: 22),
         SectionLabel('Commitments with $first', padding: const EdgeInsets.fromLTRB(0, 0, 0, 8)),
-        FutureBuilder<List<Commitment>>(
-          future: app.backend!.commitments(),
+        FutureBuilder<(List<Commitment>, List<CallRecord>)>(
+          // Commitments made on any call with this person: same account, same number, or same name.
+          future: data,
           builder: (context, snap) {
+            if (snap.hasError) {
+              return const Text('Couldn’t load commitments.', style: TextStyle(color: AppColors.textDim));
+            }
             if (!snap.hasData) {
               return const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator(strokeWidth: 2)));
             }
-            final mine = snap.data!
-                .where((c) => (c.clientName ?? '').toLowerCase() == name.toLowerCase() || (callId != null && c.callId == callId))
-                .toList();
+            final (all, calls) = snap.data!;
+            final lower = name.toLowerCase();
+            final theirCalls = {
+              if (callId != null) callId!,
+              for (final k in calls)
+                if ((userId != null && k.counterpartUserId == userId) ||
+                    (phone != null && k.counterpartNumber == phone) ||
+                    k.counterpartName.toLowerCase() == lower)
+                  k.id,
+            };
+            final mine = all.where((c) => theirCalls.contains(c.callId) || (c.clientName ?? '').toLowerCase() == lower).toList();
             if (mine.isEmpty) {
               return Text('Nothing yet. Commitments made on calls with $first will show here.',
                   style: const TextStyle(color: AppColors.textDim, fontSize: 13.5));

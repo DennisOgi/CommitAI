@@ -530,9 +530,12 @@ class Dashboard {
 
 /// Snapshot of who I am right now.
 class Session {
-  Session({required this.profile, required this.mode, this.membership, this.organization});
+  Session({required this.profile, required this.mode, this.membership, this.organization, this.pstnCalls = false});
   final Profile profile;
   final AppMode mode;
+
+  /// Calls to ordinary mobile / landline numbers are switched on on the server (else "coming soon").
+  final bool pstnCalls;
   final Membership? membership;
   final Organization? organization;
 }

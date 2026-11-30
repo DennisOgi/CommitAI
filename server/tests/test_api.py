@@ -207,3 +207,17 @@ def test_colleagues_always_reach_each_other(c, caller_mode, callee_mode):
     c.post(f"/v1/calls/{inc[0]['call_id']}/end", headers=H(KEMI))
     caller_leg = c.get(f"/v1/calls/{r.json()['call']['id']}", headers=H(NGOZI)).json()["call"]
     assert caller_leg["status"] == "completed"
+
+
+def test_phone_number_calls_coming_soon_when_switched_off(c, monkeypatch):
+    import dataclasses
+
+    from commitai import api
+    monkeypatch.setattr(api, "settings", dataclasses.replace(api.settings, pstn_enabled=False))
+    assert c.get("/v1/me", headers=H(TUNDE)).json()["features"]["pstn_calls"] is False
+    r = c.post("/v1/calls", headers=H(TUNDE), json={"channel": "pstn", "phone": "+2348030000000"})
+    assert r.status_code == 503 and "coming soon" in r.json()["detail"]
+    # App-to-app calls are unaffected.
+    r = c.post("/v1/calls", headers=H(TUNDE), json={"channel": "app", "callee_user_id": CHIDI})
+    assert r.status_code == 200
+    c.post(f"/v1/calls/{r.json()['call']['id']}/end", headers=H(TUNDE))

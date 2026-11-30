@@ -4,6 +4,21 @@ import '../../core/theme.dart';
 import '../../state/app_state.dart';
 import 'in_call_screen.dart';
 
+/// "Calls to regular phone numbers are coming soon."
+Future<void> showPhoneCallsComingSoon(BuildContext context, {String? name}) => showDialog<void>(
+      context: context,
+      builder: (d) => AlertDialog(
+        icon: const Icon(Icons.schedule_rounded, size: 34),
+        title: const Text('Phone calls coming soon'),
+        content: Text(
+          '${name != null && name.isNotEmpty && !name.startsWith('+') ? '$name isn’t on Commit Call yet. ' : ''}'
+          'Calling regular mobile and landline numbers is coming soon. Until then you can call anyone on Commit Call for free.',
+          textAlign: TextAlign.center,
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(d), child: const Text('OK'))],
+      ),
+    );
+
 /// Opens the in-call screen and dials. If the callee can't take the call
 /// (they're in Work mode, or off duty), shows why instead of ringing forever.
 Future<void> placeCall(
@@ -19,6 +34,24 @@ Future<void> placeCall(
   final app = AppScope.read(context);
   final calls = app.calls!;
   if (calls.busy) return;
+  if (pstn && !app.pstnCalls) {
+    // Calls to regular numbers aren't switched on yet. If that number belongs to someone on
+    // Commit Call, call them on the app instead (free); otherwise explain.
+    String? userId;
+    if (phone != null) {
+      try {
+        final hits = await app.backend!.searchUsers(phone);
+        if (hits.length == 1) userId = hits.first.userId;
+      } catch (_) {}
+    }
+    if (!context.mounted) return;
+    if (userId == null) {
+      await showPhoneCallsComingSoon(context, name: name);
+      return;
+    }
+    pstn = false;
+    calleeUserId = userId;
+  }
   final nav = Navigator.of(context);
   nav.push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => const InCallScreen()));
   final blocked = await calls.dial(

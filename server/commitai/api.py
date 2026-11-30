@@ -231,6 +231,7 @@ async def me(user_id: str = CurrentUser):
     org = await org_of(membership)
     return {
         "profile": profile,
+        "features": {"pstn_calls": settings.pstn_enabled},
         "mode": presence["mode"],
         "membership": _public_member(membership) if membership else None,
         "organization": org,
@@ -373,14 +374,6 @@ async def _new_corp_code(name: str) -> str:
     return code
 
 
-async def _next_employee_id(org_id: str) -> str:
-    taken = {m["employee_id"] for m in await db.select("memberships", org_id=org_id)}
-    n = len(taken) + 1
-    while f"EMP-{n:04d}" in taken:
-        n += 1
-    return f"EMP-{n:04d}"
-
-
 async def require_admin(user_id: str) -> dict:
     m = await active_membership(user_id)
     if not m or not m.get("active"):
@@ -490,25 +483,39 @@ class MemberIn(BaseModel):
     employee_id: str | None = Field(default=None, max_length=64)
 
 
-async def _add_member(admin: dict, body: MemberIn) -> dict:
+def _member_row(admin: dict, body: MemberIn, existing: list[dict]) -> tuple[dict, str]:
+    """Validate one new person against the team (`existing`, updated in place) → (row, one-time PIN)."""
     email = _clean_email(body.email)
     if email and "@" not in email:
         raise HTTPException(422, f"“{body.email}” isn't an email address.")
-    existing = await db.select("memberships", org_id=admin["org_id"])
     if email and any((x.get("invite_email") or "").lower() == email for x in existing):
         raise HTTPException(409, f"{email} is already on your team.")
-    emp = (body.employee_id or "").strip().upper() or await _next_employee_id(admin["org_id"])
-    if any(x["employee_id"] == emp for x in existing):
+    taken = {x["employee_id"] for x in existing}
+    emp = (body.employee_id or "").strip().upper()
+    if not emp:
+        n = len(taken) + 1
+        while f"EMP-{n:04d}" in taken:
+            n += 1
+        emp = f"EMP-{n:04d}"
+    if emp in taken:
         raise HTTPException(409, f"Employee ID {emp} is already used.")
-    if body.manager_id and not any(x["id"] == body.manager_id for x in existing):
+    if body.manager_id and not any(x.get("id") == body.manager_id for x in existing):
         raise HTTPException(422, "That manager isn't in your company.")
     pin = _temp_pin()
-    row = (await db.insert("memberships", {
-        "org_id": admin["org_id"], "employee_id": emp, "pin_hash": hash_pin(pin), "role": body.role,
+    row = {
+        "org_id": admin["org_id"], "employee_id": emp, "pin_hash": hash_pin(pin, rounds=10), "role": body.role,
         "full_name": body.full_name.strip(), "invite_email": email,
         "title": (body.title or "").strip() or None, "department": (body.department or "").strip() or None,
         "manager_id": body.manager_id, "active": True, "must_change_pin": True,
-    }))[0]
+    }
+    existing.append(row)
+    return row, pin
+
+
+async def _add_member(admin: dict, body: MemberIn) -> dict:
+    existing = await db.select("memberships", org_id=admin["org_id"])
+    row, pin = _member_row(admin, body, existing)
+    row = (await db.insert("memberships", row))[0]
     return {"member": await _member_view(row), "temp_pin": pin}
 
 
@@ -528,12 +535,18 @@ async def add_members_bulk(body: MembersBulk, user_id: str = CurrentUser):
     """Add a whole list at once (e.g. pasted from a spreadsheet). Each row succeeds or fails alone."""
     admin = await require_admin(user_id)
     org = await db.get("organizations", id=admin["org_id"])
-    results = []
-    for row in body.members:
+    existing = await db.select("memberships", org_id=admin["org_id"])     # read once for the whole list
+    results, rows = [], []
+    for item in body.members:
         try:
-            results.append({"ok": True, **await _add_member(admin, row)})
+            row, pin = await asyncio.to_thread(_member_row, admin, item, existing)   # PIN hashing is CPU work
+            rows.append((len(results), row, pin))
+            results.append(None)
         except HTTPException as e:
-            results.append({"ok": False, "full_name": row.full_name, "error": e.detail})
+            results.append({"ok": False, "full_name": item.full_name, "error": e.detail})
+    inserted = (await db.insert("memberships", [r for _, r, _ in rows])) if rows else []
+    for (i, _, pin), saved in zip(rows, inserted):
+        results[i] = {"ok": True, "member": await _member_view(saved), "temp_pin": pin}
     return {"corp_code": org["corp_code"], "results": results}
 
 
@@ -776,6 +789,7 @@ class PhoneContact(BaseModel):
 class ContactImport(BaseModel):
     contacts: list[PhoneContact] = Field(max_length=5000)
     default_region: str = Field(default="NG", min_length=2, max_length=2)   # for local numbers like 0803…
+    relink: bool = True     # also link earlier imports to people who joined since (app: first chunk only)
 
 
 def _e164(raw: str, region: str) -> tuple[str, bool] | None:
@@ -798,8 +812,8 @@ async def _profiles_by(column: str, values: list[str], exclude: str | None = Non
     """value → profile id, for profiles whose `column` is one of `values` (looked up in batches)."""
     found: dict[str, str] = {}
     vals = sorted(set(values))
-    for i in range(0, len(vals), 80):            # small batches: the lookup goes in the URL
-        for prof in await db.select("profiles", in_={column: vals[i:i + 80]}):
+    for i in range(0, len(vals), 300):           # batches: the lookup goes in the URL (~5 KB max)
+        for prof in await db.select("profiles", in_={column: vals[i:i + 300]}):
             if prof["id"] != exclude and prof.get(column):
                 found[prof[column]] = prof["id"]
     return found
@@ -821,9 +835,8 @@ async def import_contacts(body: ContactImport, user_id: str = CurrentUser):
             numbers = [x for x in (_e164(p, body.default_region) for p in pc.phones) if x]
             numbers.sort(key=lambda x: not x[1])        # prefer a mobile number
             parsed.append((pc, [n for n, _ in numbers]))
-        by_phone = await _profiles_by("phone_e164", [n for _, ns in parsed for n in ns]
-                                      + [c["phone_e164"] for c in existing if c.get("phone_e164") and not c.get("app_user_id")],
-                                      exclude=user_id)
+        relink = [c["phone_e164"] for c in existing if c.get("phone_e164") and not c.get("app_user_id")] if body.relink else []
+        by_phone = await _profiles_by("phone_e164", [n for _, ns in parsed for n in ns] + relink, exclude=user_id)
         by_email = await _profiles_by("email", [e.strip().lower() for pc in body.contacts for e in pc.emails if "@" in e],
                                       exclude=user_id)
 
@@ -920,6 +933,9 @@ async def start_call(body: OutboundCall, user_id: str = CurrentUser):
         if not phone:
             raise HTTPException(422, "phone number required")
         phone = dialable(phone)
+        if not settings.pstn_enabled:
+            raise HTTPException(503, "Calls to regular phone numbers are coming soon. "
+                                     "You can call anyone on Commit Call for free.")
         # GSM / landline calls are dialled out of the Daily room by the call bot. Without it the
         # call could never connect, so say so instead of ringing forever.
         if daily.enabled and not settings.bots_enabled:
@@ -1483,7 +1499,10 @@ async def list_commitments(user_id: str = CurrentUser, scope: Literal["mine", "t
     if status:
         wanted = set(status.split(","))
         rows = [r for r in rows if r["status"] in wanted]
-    names = {x["id"]: await name_of(x["user_id"]) for x in await db.select("memberships", org_id=m["org_id"])}
+    members = await db.select("memberships", org_id=m["org_id"])
+    uids = [x["user_id"] for x in members if x.get("user_id")]
+    profs = {p["id"]: p.get("full_name") for p in (await db.select("profiles", in_={"id": uids}) if uids else [])}
+    names = {x["id"]: profs.get(x.get("user_id")) or x.get("full_name") or "Unknown" for x in members}
     for r in rows:
         r["employee_name"] = names.get(r["membership_id"])
     now = utcnow()

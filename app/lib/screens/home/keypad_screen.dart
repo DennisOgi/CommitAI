@@ -165,7 +165,9 @@ class _KeypadScreenState extends State<KeypadScreen> {
             ]),
             SizedBox(height: gap * 2),
             Text(
-              app.corporate
+              !app.pstnCalls
+                  ? 'Calls to phone numbers coming soon · Commit Call users connect free'
+                  : app.corporate
                   ? 'Calls go out from ${app.session?.organization?.name ?? 'your company'} · recorded'
                   : app.recordsPersonalCalls
                       ? 'Personal call · recorded temporarily, then deleted'

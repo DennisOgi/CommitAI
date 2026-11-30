@@ -356,6 +356,9 @@ class AppState extends ChangeNotifier {
 
   bool get recordsPersonalCalls => session?.profile.recordPersonalCalls ?? true;
 
+  /// Calls to regular phone numbers available? (Demo: yes, it's simulated.)
+  bool get pstnCalls => isDemo || (session?.pstnCalls ?? false);
+
   /// Set when the number typed at sign-up couldn't be saved (e.g. used by another account).
   String? phoneProblem;
 

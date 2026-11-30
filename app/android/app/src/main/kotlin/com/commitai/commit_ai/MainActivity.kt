@@ -47,6 +47,7 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onDestroy() {
         CallAlerts.stopRinging(this)
         CallAlerts.stopRingback()
+        if (isFinishing) stopService(Intent(this, StandbyService::class.java))
         super.onDestroy()
     }
 }

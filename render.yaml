@@ -20,6 +20,10 @@ services:
         value: "false"
       - key: BOTS_ENABLED
         value: "true"
+      # Calls from the app to ordinary mobile/landline numbers. Keep "false" (the app shows
+      # "coming soon") until a Daily calling number is set up, then set "true" in the dashboard.
+      - key: PSTN_ENABLED
+        value: "false"
       - key: LOG_LEVEL
         value: INFO
       # Set to this service's own https address after the first deploy,

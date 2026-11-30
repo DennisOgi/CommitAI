@@ -57,7 +57,14 @@ class StandbyService : Service() {
         } catch (_: Exception) {
             stopSelf()
         }
-        return START_STICKY
+        // Not sticky: if Android stops the app, a restarted service alone couldn't take calls
+        // (the app isn't running), so it shouldn't come back and claim to be "ready".
+        return START_NOT_STICKY
+    }
+
+    // Swiped away from recent apps: the app is gone, so stop saying "Ready for calls".
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        stopSelf()
     }
 
     companion object {
