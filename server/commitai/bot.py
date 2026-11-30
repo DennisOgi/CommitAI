@@ -51,6 +51,7 @@ BOT_USER_ID = "commit-ai-bot"
 VOICEMAIL_MAX_S = 90
 DIALIN_RING_S = 30          # on-duty dial-in rings this long before going to voicemail
 CONNECT_TIMEOUT_S = 90      # if the two sides never connect within this, the bot leaves
+ANNOUNCE_DELAY_S = 2.5      # wait after both sides connect before the recording notice
 
 
 class CallBot:
@@ -200,6 +201,10 @@ class CallBot:
         disclosure = self.cfg.get("disclosure")
         if disclosure and not self.announced:
             self.announced = True
+            # The person who just answered needs a moment before their phone plays incoming audio
+            # (receiving the bot's audio, switching to the earpiece); speaking at once cut the
+            # start of the notice off for them.
+            await asyncio.sleep(ANNOUNCE_DELAY_S)
             await self._say(disclosure)
             await self._post_event("consent_announced")
 

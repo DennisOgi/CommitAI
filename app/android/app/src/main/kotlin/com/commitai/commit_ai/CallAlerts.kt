@@ -91,7 +91,7 @@ object CallAlerts {
     fun startRingback() {
         stopRingback()
         try {
-            ringback = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70).apply {
+            ringback = ToneGenerator(AudioManager.STREAM_VOICE_CALL, ToneGenerator.MAX_VOLUME).apply {
                 startTone(ToneGenerator.TONE_SUP_RINGTONE)
             }
         } catch (_: Exception) {

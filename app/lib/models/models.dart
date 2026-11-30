@@ -396,15 +396,19 @@ class CommitmentEvent {
 }
 
 class CallDetail {
-  CallDetail({required this.call, required this.transcript, required this.commitments});
+  CallDetail({required this.call, required this.transcript, required this.commitments, this.peerRinging = false});
   final CallRecord call;
   final List<TranscriptLine> transcript;
   final List<Commitment> commitments;
+
+  /// Outgoing app call: the other phone has the call and is ringing.
+  final bool peerRinging;
 
   factory CallDetail.fromJson(Map<String, dynamic> j) => CallDetail(
         call: CallRecord.fromJson(j['call']),
         transcript: [for (final t in j['transcript'] as List) TranscriptLine.fromJson(t)],
         commitments: [for (final c in j['commitments'] as List) Commitment.fromJson(c)],
+        peerRinging: j['peer_ringing'] == true,
       );
 }
 

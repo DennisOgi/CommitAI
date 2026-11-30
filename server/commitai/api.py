@@ -1089,9 +1089,14 @@ async def incoming_calls(user_id: str = CurrentUser):
     cutoff = utcnow() - timedelta(seconds=settings.ring_timeout_s)
     rows = await db.select("calls", user_id=user_id, status="ringing", direction="inbound",
                            order="started_at", desc=True, limit=5)
+    rows = [r for r in rows if (parse_dt(r.get("started_at")) or utcnow()) >= cutoff]
+    for r in rows:
+        if not r.get("delivered_at"):
+            # This phone now knows about the call and is ringing: the caller's screen can say
+            # "Ringing…" instead of "Calling…".
+            await db.update("calls", {"delivered_at": now_iso()}, id=r["id"])
     return [{"call_id": r["id"], "caller_name": r.get("counterpart_name") or "Caller", "mode": r["mode"],
-             "recorded": is_recorded(r), "room_url": r.get("daily_room_url")}
-            for r in rows if (parse_dt(r.get("started_at")) or utcnow()) >= cutoff]
+             "recorded": is_recorded(r), "room_url": r.get("daily_room_url")} for r in rows]
 
 
 @app.post("/v1/calls/{call_id}/accept")
@@ -1159,7 +1164,10 @@ async def call_detail(call_id: str, user_id: str = CurrentUser):
     call = await db.get("calls", id=call_id)
     if not call or not await can_view_call(user_id, call):
         raise HTTPException(404, "call not found")
-    detail = {"call": call, "transcript": [], "commitments": []}
+    detail = {"call": call, "transcript": [], "commitments": [], "peer_ringing": False}
+    if call.get("direction") == "outbound" and call.get("channel") == "app" and call.get("status") == "ringing":
+        legs = await db.select("calls", daily_room=call["daily_room"], direction="inbound")
+        detail["peer_ringing"] = any(leg.get("delivered_at") for leg in legs)
     if is_recorded(call):
         detail["transcript"] = await db.select("transcript_segments", call_id=call_id, order="offset_ms")
         detail["commitments"] = await db.select("commitments", call_id=call_id, order="created_at")

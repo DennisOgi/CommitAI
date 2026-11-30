@@ -37,6 +37,9 @@ class CallController extends ChangeNotifier {
   bool muted = false;
   bool speaker = false;
   bool outbound = true;
+
+  /// Outgoing call: the other phone is actually ringing (until then the screen says "Calling…").
+  bool peerRinging = false;
   DateTime? connectedAt;
   String? error;
   final List<LiveHint> hints = [];
@@ -96,8 +99,7 @@ class CallController extends ChangeNotifier {
       phase = CallPhase.ringing;
       notifyListeners();
       await _join(start.roomUrl, start.token, scripted: recorded && isClient);
-      if (phase == CallPhase.ringing) unawaited(CallService.ringback());
-      _watchCall();
+      _watchCall(); // "Calling…" until the other phone really rings (then ringback + "Ringing…")
       return null;
     } catch (e) {
       error = e.toString();
@@ -165,8 +167,10 @@ class CallController extends ChangeNotifier {
     if (backend is DemoBackend) return;
     final started = DateTime.now();
     _ringWatch?.cancel();
-    _ringWatch = Timer.periodic(const Duration(seconds: 3), (t) async {
+    var checking = false;
+    _ringWatch = Timer.periodic(const Duration(milliseconds: 1500), (t) async {
       final c = call;
+      if (checking) return;
       if (c == null || phase == CallPhase.ended || phase == CallPhase.idle) {
         t.cancel();
         return;
@@ -177,8 +181,17 @@ class CallController extends ChangeNotifier {
         await hangUp();
         return;
       }
+      // Once connected, every few seconds is enough.
+      if (phase == CallPhase.active && t.tick % 3 != 0) return;
+      checking = true;
       try {
-        final status = (await backend.callDetail(c.id)).call.status;
+        final d = await backend.callDetail(c.id);
+        final status = d.call.status;
+        if (phase == CallPhase.ringing && d.peerRinging && !peerRinging) {
+          peerRinging = true;
+          unawaited(CallService.ringback());
+          notifyListeners();
+        }
         if (status == 'ringing' || status == 'active') return;
         if (phase == CallPhase.ended || phase == CallPhase.idle) return;
         t.cancel();
@@ -188,6 +201,8 @@ class CallController extends ChangeNotifier {
         await hangUp(); // the other side ended it
       } catch (_) {
         // Transient network errors shouldn't drop the call.
+      } finally {
+        checking = false;
       }
     });
   }
@@ -295,6 +310,7 @@ class CallController extends ChangeNotifier {
   }
 
   void _reset() {
+    peerRinging = false;
     call = null;
     error = null;
     muted = false;

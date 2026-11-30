@@ -221,3 +221,14 @@ def test_phone_number_calls_coming_soon_when_switched_off(c, monkeypatch):
     r = c.post("/v1/calls", headers=H(TUNDE), json={"channel": "app", "callee_user_id": CHIDI})
     assert r.status_code == 200
     c.post(f"/v1/calls/{r.json()['call']['id']}/end", headers=H(TUNDE))
+
+
+def test_caller_sees_ringing_only_once_the_other_phone_rings(c):
+    c.post("/v1/presence", headers=H(CHIDI), json={"mode": "personal"})
+    c.post("/v1/presence", headers=H(TUNDE), json={"mode": "personal"})
+    r = c.post("/v1/calls", headers=H(TUNDE), json={"channel": "app", "callee_user_id": CHIDI}).json()
+    mine = r["call"]["id"]
+    assert c.get(f"/v1/calls/{mine}", headers=H(TUNDE)).json()["peer_ringing"] is False   # "Calling…"
+    assert c.get("/v1/calls/incoming", headers=H(CHIDI)).json()                           # Chidi's phone rings
+    assert c.get(f"/v1/calls/{mine}", headers=H(TUNDE)).json()["peer_ringing"] is True    # "Ringing…"
+    c.post(f"/v1/calls/{mine}/end", headers=H(TUNDE))

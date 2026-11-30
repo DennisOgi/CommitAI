@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/theme.dart';
 import '../../data/backend.dart';
@@ -93,12 +94,18 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> with SingleTick
     return Scaffold(
       body: Container(
         decoration: BoxDecoration(
-          gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [p.gradient.first.withValues(alpha: .55), AppColors.bg]),
+          gradient: LinearGradient(
+              begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [p.gradient.first.withValues(alpha: .55), AppColors.bg]),
         ),
         child: SafeArea(
           child: Column(children: [
             const SizedBox(height: 24),
-            Pill(work ? 'Work call · recorded' : widget.call.recorded ? 'Personal · recorded temporarily' : 'Personal call',
+            Pill(
+                work
+                    ? 'Work call · recorded'
+                    : widget.call.recorded
+                        ? 'Personal · recorded temporarily'
+                        : 'Personal call',
                 color: work ? const Color(0xFFC4BDFF) : p.accent,
                 icon: work ? Icons.business_center_rounded : Icons.person_rounded),
             const Spacer(),
@@ -113,9 +120,12 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> with SingleTick
             const SizedBox(height: 6),
             const Text('Incoming call · Commit Call', style: TextStyle(color: AppColors.textDim, fontSize: 15)),
             const Spacer(flex: 2),
-            Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-              _Action(color: AppColors.danger, icon: Icons.call_end_rounded, label: 'Decline', onTap: _decline, rotate: false),
-              _Action(color: AppColors.success, icon: Icons.call_rounded, label: 'Accept', onTap: _accept, rotate: false),
+            Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: _Action(color: AppColors.danger, icon: Icons.call_end_rounded, label: 'Decline', onTap: _decline, rotate: false),
+              ),
+              _AnswerButton(onAnswer: _accept),
             ]),
             const SizedBox(height: 48),
           ]),
@@ -140,11 +150,110 @@ class _Action extends StatelessWidget {
           child: Container(
             width: 78,
             height: 78,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle, boxShadow: [BoxShadow(color: color.withValues(alpha: .5), blurRadius: 24)]),
+            decoration: BoxDecoration(
+                color: color, shape: BoxShape.circle, boxShadow: [BoxShadow(color: color.withValues(alpha: .5), blurRadius: 24)]),
             child: Transform.rotate(angle: rotate ? math.pi * .75 : 0, child: Icon(icon, color: Colors.white, size: 34)),
           ),
         ),
         const SizedBox(height: 10),
         Text(label, style: const TextStyle(color: AppColors.textDim, fontWeight: FontWeight.w600)),
       ]);
+}
+
+/// The green answer button, alive like a ringing phone: expanding rings, a wiggling handset,
+/// a gentle bounce. Tap it, or swipe it up, to answer.
+class _AnswerButton extends StatefulWidget {
+  const _AnswerButton({required this.onAnswer});
+  final VoidCallback onAnswer;
+
+  @override
+  State<_AnswerButton> createState() => _AnswerButtonState();
+}
+
+class _AnswerButtonState extends State<_AnswerButton> with TickerProviderStateMixin {
+  late final _ring = AnimationController(vsync: this, duration: const Duration(milliseconds: 1600))..repeat();
+  late final _wiggle = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))..repeat();
+  double _drag = 0; // how far it's been swiped up (px)
+  bool _done = false;
+
+  @override
+  void dispose() {
+    _ring.dispose();
+    _wiggle.dispose();
+    super.dispose();
+  }
+
+  void _answer() {
+    if (_done) return;
+    _done = true;
+    HapticFeedback.mediumImpact();
+    widget.onAnswer();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const color = AppColors.success;
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      GestureDetector(
+        onTap: _answer,
+        onVerticalDragUpdate: (d) => setState(() => _drag = (_drag - d.delta.dy).clamp(0, 140)),
+        onVerticalDragEnd: (d) {
+          if (_drag > 70 || (d.primaryVelocity ?? 0) < -600) {
+            _answer();
+          } else {
+            setState(() => _drag = 0);
+          }
+        },
+        child: AnimatedBuilder(
+          animation: Listenable.merge([_ring, _wiggle]),
+          builder: (context, _) {
+            final w = _wiggle.value;
+            // Handset shakes for the first third of each beat, then rests (like a ringing phone).
+            final shake = w < .33 ? math.sin(w * 3 * math.pi * 6) * .28 * (1 - w * 3) : 0.0;
+            final bounce = _drag > 0 ? 0.0 : -6 * math.sin(w * math.pi).abs() * (w < .5 ? 1 : 0);
+            return Transform.translate(
+              offset: Offset(0, -_drag + bounce),
+              child: SizedBox(
+                width: 150,
+                height: 150,
+                child: Stack(alignment: Alignment.center, children: [
+                  for (final k in [0.0, .5])
+                    Builder(builder: (_) {
+                      final t = (_ring.value + k) % 1;
+                      return Container(
+                        width: 78 + 70 * t,
+                        height: 78 + 70 * t,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(color: color.withValues(alpha: (1 - t) * .55), width: 2),
+                        ),
+                      );
+                    }),
+                  Container(
+                    width: 78,
+                    height: 78,
+                    decoration: BoxDecoration(
+                      color: color,
+                      shape: BoxShape.circle,
+                      boxShadow: [BoxShadow(color: color.withValues(alpha: .55), blurRadius: 26)],
+                    ),
+                    child: Transform.rotate(angle: shake, child: const Icon(Icons.call_rounded, color: Colors.white, size: 36)),
+                  ),
+                ]),
+              ),
+            );
+          },
+        ),
+      ),
+      const SizedBox(height: 2),
+      Row(mainAxisSize: MainAxisSize.min, children: [
+        AnimatedBuilder(
+          animation: _wiggle,
+          builder: (_, child) => Transform.translate(offset: Offset(0, -4 * math.sin(_wiggle.value * math.pi)), child: child),
+          child: const Icon(Icons.keyboard_arrow_up_rounded, size: 18, color: AppColors.textDim),
+        ),
+        const Text('Answer', style: TextStyle(color: AppColors.textDim, fontWeight: FontWeight.w600)),
+      ]),
+    ]);
+  }
 }

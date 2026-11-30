@@ -16,6 +16,16 @@ typedef CorporateLoginResult = ({String corpSession, Session session, List<HeldC
 typedef AcceptResult = ({String roomUrl, String token, bool recorded, String? disclosure});
 
 abstract class Backend {
+  /// Runs [load] answering every request from the copy saved on the phone (no network).
+  /// Null when anything it needs isn't saved yet. Lets screens show instantly.
+  Future<T?> cachedOnly<T>(Future<T> Function(Backend b) load) async => null;
+
+  /// Whose data is being cached (user and mode), so accounts and modes never mix.
+  void cacheScope(String userId, String mode) {}
+
+  /// Forget cached data (sign-out).
+  Future<void> clearCache() async {}
+
   /// Incoming calls and "held while you were at work" notices.
   final incoming = StreamController<IncomingCall>.broadcast();
 

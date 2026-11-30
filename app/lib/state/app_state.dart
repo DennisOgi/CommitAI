@@ -319,6 +319,7 @@ class AppState extends ChangeNotifier {
   Future<void> signOut() async {
     if (corporate) await backend?.setMode(AppMode.personal).catchError((_) => <HeldCall>[]);
     await ReminderService.instance.clear();
+    await backend?.clearCache();
     _ringPoll?.cancel();
     _ringWatch?.cancel();
     await CallService.stopRing();

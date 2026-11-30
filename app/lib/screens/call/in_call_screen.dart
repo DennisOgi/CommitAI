@@ -54,8 +54,8 @@ class _InCallScreenState extends State<InCallScreen> with SingleTickerProviderSt
   }
 
   String _status() => switch (calls.phase) {
-        CallPhase.idle || CallPhase.connecting => 'Connecting…',
-        CallPhase.ringing => 'Ringing…',
+        CallPhase.idle || CallPhase.connecting => calls.outbound ? 'Calling…' : 'Connecting…',
+        CallPhase.ringing => calls.outbound && !calls.peerRinging ? 'Calling…' : 'Ringing…',
         CallPhase.active => duration(calls.elapsed),
         CallPhase.ended => calls.error ?? 'Call ended',
       };

@@ -5,6 +5,11 @@ import 'package:http/http.dart' as http;
 
 import '../models/models.dart';
 import 'backend.dart';
+import 'response_cache.dart';
+
+const _cacheOnly = #commitCallCacheOnly;
+
+class _CacheMiss implements Exception {}
 
 /// Talks to the Commit Call FastAPI server.
 class ApiBackend extends Backend {
@@ -15,9 +20,31 @@ class ApiBackend extends Backend {
   /// Returns the current bearer token (Supabase access token, or "dev:<id>").
   final Future<String> Function() token;
   final _http = http.Client();
+  final _cache = ResponseCache();
+
+  @override
+  Future<T?> cachedOnly<T>(Future<T> Function(Backend b) load) async {
+    try {
+      return await runZoned(() => load(this), zoneValues: {_cacheOnly: true});
+    } catch (_) {
+      return null; // not everything this screen needs is saved yet
+    }
+  }
+
+  @override
+  void cacheScope(String userId, String mode) => _cache.scope(userId, mode);
+
+  @override
+  Future<void> clearCache() => _cache.clear();
 
   Future<dynamic> _req(String method, String path,
       {Object? body, Map<String, String>? query, Duration timeout = const Duration(seconds: 20)}) async {
+    final cacheKey = query == null || query.isEmpty ? path : '$path?${Uri(queryParameters: query).query}';
+    if (method == 'GET' && Zone.current[_cacheOnly] == true) {
+      final saved = await _cache.read(cacheKey);
+      if (saved == null) throw _CacheMiss();
+      return saved;
+    }
     final uri = Uri.parse('$baseUrl$path').replace(queryParameters: query);
     final headers = {'Authorization': 'Bearer ${await token()}', 'Content-Type': 'application/json'};
     final req = http.Request(method, uri)..headers.addAll(headers);
@@ -45,6 +72,7 @@ class ApiBackend extends Backend {
               : 'Request failed (${res.statusCode})';
       throw ApiException(res.statusCode, message);
     }
+    if (method == 'GET') _cache.write(cacheKey, decoded);
     return decoded;
   }
 
