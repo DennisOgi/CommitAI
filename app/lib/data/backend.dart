@@ -4,8 +4,11 @@ import '../models/models.dart';
 
 /// An incoming call surfaced to the UI (from FCM push, or the demo simulator).
 class IncomingCall {
-  IncomingCall({required this.callId, required this.callerName, required this.recorded, required this.mode, this.roomUrl});
+  IncomingCall({required this.callId, required this.callerName, required this.recorded, required this.mode, this.roomUrl, this.video = false});
   final String callId;
+
+  /// A video call (camera on).
+  final bool video;
   final String callerName;
   final bool recorded;
   final AppMode mode;
@@ -37,7 +40,7 @@ abstract class Backend {
   Future<Contact> addContact({required String name, String? company, String? phone, String? email});
 
   Future<List<CallRecord>> calls();
-  Future<CallStart> startCall({bool pstn = false, String? calleeUserId, String? phone, String? contactId, String? displayName});
+  Future<CallStart> startCall({bool pstn = false, String? calleeUserId, String? phone, String? contactId, String? displayName, bool video = false});
   Future<AcceptResult> acceptCall(String callId);
   Future<void> declineCall(String callId);
   Future<void> endCall(String callId);

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:daily_flutter/daily_flutter.dart';
+import 'package:flutter/widgets.dart';
 
 import 'call_engine.dart';
 
@@ -17,6 +18,48 @@ class DailyCallEngine implements CallEngine {
   StreamSubscription<Event>? _sub;
   final _events = StreamController<CallEngineEvent>.broadcast();
   final Set<String> _humans = {};
+  final _localVideo = VideoViewController();
+  final _remoteVideo = VideoViewController();
+  bool _remoteVideoOn = false;
+  bool _front = true;
+
+  @override
+  bool get remoteVideoOn => _remoteVideoOn;
+
+  @override
+  Widget videoView({required bool local}) =>
+      VideoView(controller: local ? _localVideo : _remoteVideo, fit: VideoViewFit.cover);
+
+  /// Point the two video views at the current camera tracks (mine and the other person's).
+  Future<void> _syncVideo() async {
+    final client = _client;
+    if (client == null) return;
+    try {
+      final me = client.participants.local;
+      await _localVideo.setTrack(me.isCameraMuted ? null : me.media?.camera.track);
+      final other = client.participants.remote.values.where((p) => p.info.userId != botUserId).firstOrNull;
+      final on = other != null && !other.isCameraMuted && other.media?.camera.track != null;
+      await _remoteVideo.setTrack(on ? other.media!.camera.track : null);
+      if (on != _remoteVideoOn) {
+        _remoteVideoOn = on;
+        _events.add(VideoChanged());
+      }
+    } catch (_) {
+      // A track that just went away; the next update fixes it.
+    }
+  }
+
+  @override
+  Future<void> setCamera(bool on) async {
+    await _client?.setInputsEnabled(camera: on);
+    await _syncVideo();
+  }
+
+  @override
+  Future<void> flipCamera() async {
+    _front = !_front;
+    await _client?.setCameraFacingMode(facingMode: _front ? MediaTrackFacingMode.user : MediaTrackFacingMode.environment);
+  }
 
   @override
   Stream<CallEngineEvent> get events => _events.stream;
@@ -26,7 +69,7 @@ class DailyCallEngine implements CallEngine {
   static const joinTimeout = Duration(seconds: 25);
 
   @override
-  Future<void> join({required String roomUrl, required String token, required String userName}) async {
+  Future<void> join({required String roomUrl, required String token, required String userName, bool video = false}) async {
     try {
       final client = _client ??= await CallClient.create().timeout(const Duration(seconds: 10));
       await _sub?.cancel();
@@ -38,10 +81,10 @@ class DailyCallEngine implements CallEngine {
           .join(
             url: Uri.parse(roomUrl),
             token: token,
-            clientSettings: const ClientSettingsUpdate.set(
+            clientSettings: ClientSettingsUpdate.set(
               inputs: InputSettingsUpdate.set(
-                camera: CameraInputSettingsUpdate.set(isEnabled: BoolUpdate.set(false)),
-                microphone: MicrophoneInputSettingsUpdate.set(isEnabled: BoolUpdate.set(true)),
+                camera: CameraInputSettingsUpdate.set(isEnabled: BoolUpdate.set(video)),
+                microphone: const MicrophoneInputSettingsUpdate.set(isEnabled: BoolUpdate.set(true)),
               ),
             ),
           )
@@ -52,7 +95,11 @@ class DailyCallEngine implements CallEngine {
         if (p.info.userId == botUserId) continue;
         if (_humans.add(p.id.toString())) _events.add(RemoteJoined(p.info.username ?? 'Caller'));
       }
-      await _defaultAudioRoute(client);
+      if (video) {
+        await _syncVideo();
+      } else {
+        await _defaultAudioRoute(client); // voice: earpiece like a phone call; video stays on the speaker
+      }
     } on TimeoutException {
       _events.add(EngineError('Couldn’t connect the call audio (timed out).'));
       throw const CallConnectException('Couldn’t connect the call audio. Check your connection and try again.');
@@ -70,7 +117,9 @@ class DailyCallEngine implements CallEngine {
           left: () => _events.add(EngineLeft()),
         );
       },
+      participantUpdated: (_) => _syncVideo(),
       participantJoined: (p) {
+        _syncVideo();
         if (p.info.isLocal || p.info.userId == botUserId) return;
         _humans.add(p.id.toString());
         _events.add(RemoteJoined(p.info.username ?? 'Caller'));
@@ -128,6 +177,8 @@ class DailyCallEngine implements CallEngine {
 
   @override
   void dispose() {
+    _localVideo.dispose();
+    _remoteVideo.dispose();
     _sub?.cancel();
     _client?.dispose();
     _client = null;

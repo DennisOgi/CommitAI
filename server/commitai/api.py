@@ -900,6 +900,7 @@ class OutboundCall(BaseModel):
     phone: str | None = Field(default=None, pattern=E164)
     contact_id: str | None = Field(default=None, max_length=64)
     display_name: str | None = Field(default=None, max_length=120)
+    video: bool = False          # app calls only: camera on both sides
 
 
 async def contact_visible(user_id: str, contact_id: str) -> dict:
@@ -966,6 +967,7 @@ async def start_call(body: OutboundCall, user_id: str = CurrentUser):
         **base, "user_id": user_id, "direction": "outbound", "contact_id": body.contact_id,
         "counterpart_name": counterpart, "counterpart_number": phone,
         "counterpart_user_id": body.callee_user_id or (contact or {}).get("app_user_id"),
+        "video": body.video and body.channel == "app",
     }))[0]
 
     employees = [{"user_id": user_id, "call_id": caller_call["id"]}] if record else []
@@ -1070,6 +1072,7 @@ async def _ring_app_user(callee_id, caller_call, caller_name, caller_id, caller_
         "user_id": callee_id, "direction": "inbound", "channel": "app",
         "counterpart_name": caller_name, "counterpart_user_id": caller_id,
         "daily_room": caller_call["daily_room"], "daily_room_url": room_url, "started_at": now_iso(),
+        "video": bool(caller_call.get("video")),
         "status": "ringing" if routing.decision is Decision.ring else routing.decision.value,
         "processing": "pending" if callee_record else "not_applicable",
     }))[0]
@@ -1096,7 +1099,7 @@ async def incoming_calls(user_id: str = CurrentUser):
             # "Ringing…" instead of "Calling…".
             await db.update("calls", {"delivered_at": now_iso()}, id=r["id"])
     return [{"call_id": r["id"], "caller_name": r.get("counterpart_name") or "Caller", "mode": r["mode"],
-             "recorded": is_recorded(r), "room_url": r.get("daily_room_url")} for r in rows]
+             "recorded": is_recorded(r), "room_url": r.get("daily_room_url"), "video": bool(r.get("video"))} for r in rows]
 
 
 @app.post("/v1/calls/{call_id}/accept")
@@ -1114,7 +1117,7 @@ async def accept_call(call_id: str, user_id: str = CurrentUser):
     recorded = is_recorded(call)
     return {"room_url": call.get("daily_room_url") or f"https://demo.daily.co/{call['daily_room']}",
             "token": await daily.token(call["daily_room"], user_id=user_id, user_name=await name_of(user_id)),
-            "recorded": recorded,
+            "recorded": recorded, "video": bool(call.get("video")),
             "disclosure": (org["recording_disclosure"] if org else PERSONAL_DISCLOSURE) if recorded else None}
 
 

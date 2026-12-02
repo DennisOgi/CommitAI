@@ -40,6 +40,13 @@ class CallController extends ChangeNotifier {
 
   /// Outgoing call: the other phone is actually ringing (until then the screen says "Calling…").
   bool peerRinging = false;
+
+  /// Video call: cameras on; [cameraOn] is mine.
+  bool video = false;
+  bool cameraOn = false;
+
+  /// The live pictures for the call screen.
+  CallEngine? get engine => _engine;
   DateTime? connectedAt;
   String? error;
   final List<LiveHint> hints = [];
@@ -78,16 +85,22 @@ class CallController extends ChangeNotifier {
     String? calleeUserId,
     String? contactId,
     bool isClient = false,
+    bool video = false,
   }) async {
     if (busy || !await _micOk()) return error;
+    if (video && !await _cameraOk()) return error;
     _reset();
     outbound = true;
+    this.video = video;
+    cameraOn = video;
+    speaker = video; // video calls are held at arm's length: loudspeaker
     peerName = name;
     peerDetail = detail ?? '';
     phase = CallPhase.connecting;
     notifyListeners();
     try {
-      final start = await backend.startCall(pstn: pstn, phone: phone, calleeUserId: calleeUserId, contactId: contactId, displayName: name);
+      final start = await backend.startCall(
+          pstn: pstn, phone: phone, calleeUserId: calleeUserId, contactId: contactId, displayName: name, video: video && !pstn);
       if (start.decision != 'ring') {
         phase = CallPhase.idle;
         notifyListeners();
@@ -124,8 +137,13 @@ class CallController extends ChangeNotifier {
       unawaited(backend.declineCall(incoming.callId).catchError((_) {}));
       return;
     }
+    // Video call without camera permission: still answer, as voice.
+    final withCamera = incoming.video && await _cameraOk(quiet: true);
     _reset();
     outbound = false;
+    video = incoming.video;
+    cameraOn = withCamera;
+    speaker = incoming.video;
     peerName = incoming.callerName.split(' · ').first;
     peerDetail = incoming.callerName.contains(' · ') ? incoming.callerName.split(' · ').last : '';
     phase = CallPhase.connecting;
@@ -154,7 +172,8 @@ class CallController extends ChangeNotifier {
         : DailyCallEngine();
     _sub = _engine!.events.listen(_onEngine);
     unawaited(CallService.start(peerName));
-    await _engine!.join(roomUrl: roomUrl, token: token, userName: userName);
+    await _engine!.join(roomUrl: roomUrl, token: token, userName: userName, video: cameraOn);
+    if (video) unawaited(_engine!.setSpeaker(true));
     if (!outbound) _connected();
   }
 
@@ -242,6 +261,8 @@ class CallController extends ChangeNotifier {
         }
       case EngineJoined():
         break;
+      case VideoChanged():
+        notifyListeners();
     }
   }
 
@@ -250,6 +271,25 @@ class CallController extends ChangeNotifier {
     notifyListeners();
     await _engine?.setMuted(muted);
   }
+
+  Future<bool> _cameraOk({bool quiet = false}) async {
+    if (AppConfig.demoMode) return true;
+    final status = await Permission.camera.request();
+    if (!status.isGranted && !quiet) {
+      error = 'Camera access is needed for video calls.';
+      notifyListeners();
+    }
+    return status.isGranted;
+  }
+
+  Future<void> toggleCamera() async {
+    if (!cameraOn && !await _cameraOk()) return;
+    cameraOn = !cameraOn;
+    notifyListeners();
+    await _engine?.setCamera(cameraOn);
+  }
+
+  Future<void> flipCamera() async => _engine?.flipCamera();
 
   Future<void> toggleSpeaker() async {
     speaker = !speaker;
@@ -310,6 +350,8 @@ class CallController extends ChangeNotifier {
   }
 
   void _reset() {
+    video = false;
+    cameraOn = false;
     peerRinging = false;
     call = null;
     error = null;

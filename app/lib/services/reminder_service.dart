@@ -32,6 +32,9 @@ class ReminderService {
   );
   static const _details = NotificationDetails(android: _channel, iOS: DarwinNotificationDetails());
 
+  /// Tapping a notification: its payload (e.g. "chat:<conversation>|<user>|<name>").
+  static void Function(String payload)? onTap;
+
   Future<void> _init() async {
     if (_ready || !supported) return;
     tzdata.initializeTimeZones();
@@ -40,8 +43,50 @@ class ReminderService {
         android: AndroidInitializationSettings('@mipmap/ic_launcher'),
         iOS: DarwinInitializationSettings(requestAlertPermission: false, requestBadgePermission: false, requestSoundPermission: false),
       ),
+      onDidReceiveNotificationResponse: (r) {
+        final p = r.payload;
+        if (p != null) onTap?.call(p);
+      },
     );
     _ready = true;
+    // Opened the app by tapping a notification while it was closed.
+    final launch = await _plugin.getNotificationAppLaunchDetails();
+    final p = launch?.notificationResponse?.payload;
+    if ((launch?.didNotificationLaunchApp ?? false) && p != null) onTap?.call(p);
+  }
+
+  static const _messages = NotificationDetails(
+    android: AndroidNotificationDetails(
+      'chat_messages',
+      'Messages',
+      channelDescription: 'New chat messages',
+      importance: Importance.high,
+      priority: Priority.high,
+      category: AndroidNotificationCategory.message,
+    ),
+    iOS: DarwinNotificationDetails(),
+  );
+
+  /// A new chat message (one notification per conversation, replaced by the latest).
+  Future<void> showMessage({required String conversationId, required String otherId, required String from, required String text}) async {
+    if (!supported) return;
+    try {
+      await _init();
+      await _plugin.show(
+        id: 900000 + conversationId.hashCode.abs() % 99999,
+        title: from,
+        body: text.length > 200 ? '${text.substring(0, 200)}…' : text,
+        notificationDetails: _messages,
+        payload: 'chat:$conversationId|$otherId|$from',
+      );
+    } catch (_) {}
+  }
+
+  Future<void> clearMessage(String conversationId) async {
+    if (!supported || !_ready) return;
+    try {
+      await _plugin.cancel(id: 900000 + conversationId.hashCode.abs() % 99999);
+    } catch (_) {}
   }
 
   /// Ask for notification permission (Android 13+ / iOS). Safe to call repeatedly.

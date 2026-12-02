@@ -4,6 +4,8 @@
 	<dict>
 		<key>NSMicrophoneUsageDescription</key>
 		<string>Commit Call uses the microphone for your calls.</string>
+		<key>NSCameraUsageDescription</key>
+		<string>Commit Call uses the camera for video calls.</string>
 		<key>NSContactsUsageDescription</key>
 		<string>Import your contacts so you can call them and see who is on Commit Call. Your contacts stay private to you.</string>
 		<key>NSFaceIDUsageDescription</key>

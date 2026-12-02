@@ -278,7 +278,7 @@ class DemoBackend extends Backend {
   }
 
   @override
-  Future<CallStart> startCall({bool pstn = false, String? calleeUserId, String? phone, String? contactId, String? displayName}) async {
+  Future<CallStart> startCall({bool pstn = false, String? calleeUserId, String? phone, String? contactId, String? displayName, bool video = false}) async {
     await _lag(null, 400);
     final contact = [..._orgContacts, ..._personalContacts].where((c) => c.id == contactId).firstOrNull;
     final corp = _mode == AppMode.corporate;

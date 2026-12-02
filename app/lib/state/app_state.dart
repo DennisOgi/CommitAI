@@ -10,6 +10,7 @@ import 'package:supabase_flutter/supabase_flutter.dart' as sb;
 
 import '../call/call_controller.dart';
 import '../call/call_service.dart';
+import '../chat/chat_service.dart';
 import '../core/config.dart';
 import '../core/theme.dart';
 import '../data/api_backend.dart';
@@ -67,6 +68,9 @@ class AppState extends ChangeNotifier {
   Backend? backend;
   Session? session;
   CallController? calls;
+
+  /// Chat (needs a real account; not in the demo).
+  ChatService? chat;
   bool switching = false;
 
   /// Set by onboarding when the user chose "Enter my corporate ID": the home screen
@@ -232,6 +236,16 @@ class AppState extends ChangeNotifier {
     session = await b.me();
     calls?.dispose();
     calls = CallController(b, session!.profile.fullName);
+    chat?.dispose();
+    chat = null;
+    if (b is! DemoBackend && AppConfig.supabaseEnabled && sb.Supabase.instance.client.auth.currentSession != null) {
+      final c = ChatService(session!.profile.id, onIncoming: (summary, m) {
+        unawaited(ReminderService.instance
+            .showMessage(conversationId: summary.id, otherId: summary.otherId, from: summary.otherName, text: m.body));
+      });
+      chat = c;
+      unawaited(c.start());
+    }
     await _incomingSub?.cancel();
     _incomingSub = b.incoming.stream.listen(_onIncomingCall);
     _startRingPolling(b);
@@ -332,6 +346,8 @@ class AppState extends ChangeNotifier {
     await _incomingSub?.cancel();
     calls?.dispose();
     calls = null;
+    chat?.dispose();
+    chat = null;
     backend = null;
     session = null;
     status = AuthStatus.signedOut;

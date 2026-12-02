@@ -1,15 +1,31 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
+
 /// Media layer abstraction. [DailyCallEngine] is the real one; [DemoCallEngine]
 /// simulates a client conversation so the whole product can be explored offline.
 abstract class CallEngine {
   Stream<CallEngineEvent> get events;
-  Future<void> join({required String roomUrl, required String token, required String userName});
+  Future<void> join({required String roomUrl, required String token, required String userName, bool video = false});
   Future<void> leave();
   Future<void> setMuted(bool muted);
   Future<void> setSpeaker(bool on);
+
+  // ---- video calls ----
+  Future<void> setCamera(bool on);
+  Future<void> flipCamera();
+
+  /// Is the other person's camera on (their video is showing)?
+  bool get remoteVideoOn;
+
+  /// The live picture: mine ([local]) or the other person's.
+  Widget videoView({required bool local});
+
   void dispose();
 }
+
+/// The other person turned their camera on or off (or it started showing).
+class VideoChanged extends CallEngineEvent {}
 
 sealed class CallEngineEvent {}
 

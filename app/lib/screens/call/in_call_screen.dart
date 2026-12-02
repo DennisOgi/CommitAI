@@ -63,56 +63,98 @@ class _InCallScreenState extends State<InCallScreen> with SingleTickerProviderSt
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
-    final p = calls.call?.mode == AppMode.corporate ? ModePalette.corporate : calls.call == null ? app.palette : ModePalette.personal;
+    final p = calls.call?.mode == AppMode.corporate
+        ? ModePalette.corporate
+        : calls.call == null
+            ? app.palette
+            : ModePalette.personal;
     return PopScope(
       canPop: !calls.busy,
       child: ListenableBuilder(
         listenable: calls,
         builder: (context, _) {
           final active = calls.phase == CallPhase.active;
+          final engine = calls.engine;
+          final theirVideo = calls.video && engine != null && engine.remoteVideoOn;
+          final myVideo = calls.video && engine != null && calls.cameraOn;
           return Scaffold(
-            body: Container(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: const Alignment(0, -.55),
-                  radius: 1.1,
-                  colors: [p.accent.withValues(alpha: .28), AppColors.bg],
+            body: Stack(children: [
+              // Video call: the other person fills the screen.
+              if (theirVideo) Positioned.fill(child: engine.videoView(local: false)),
+              Positioned.fill(
+                child: Container(
+                  decoration: BoxDecoration(
+                    gradient: theirVideo
+                        ? LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Colors.black.withValues(alpha: .55),
+                              Colors.transparent,
+                              Colors.transparent,
+                              Colors.black.withValues(alpha: .7)
+                            ],
+                            stops: const [0, .25, .6, 1],
+                          )
+                        : RadialGradient(
+                            center: const Alignment(0, -.55),
+                            radius: 1.1,
+                            colors: [p.accent.withValues(alpha: .28), AppColors.bg],
+                          ),
+                  ),
+                  child: SafeArea(
+                    child: Column(children: [
+                      const SizedBox(height: 12),
+                      calls.recorded
+                          ? RecordingBadge(
+                              label: calls.call?.mode == AppMode.personal
+                                  ? 'Personal · recorded temporarily for commitments'
+                                  : 'Recording · Commit Call is listening')
+                          : const Pill('Personal · not recorded', color: AppColors.textDim, icon: Icons.lock_rounded),
+                      const SizedBox(height: 28),
+                      if (!theirVideo) ...[
+                        _PulsingAvatar(
+                            name: calls.peerName, animation: _pulse, pulsing: !active && calls.phase != CallPhase.ended, accent: p.accent),
+                        const SizedBox(height: 18),
+                      ],
+                      Text(calls.peerName.isEmpty ? 'Calling' : calls.peerName, style: AppType.display(34, weight: FontWeight.w500)),
+                      if (calls.peerDetail.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(calls.peerDetail, style: const TextStyle(fontSize: 15, color: AppColors.textDim)),
+                        ),
+                      const SizedBox(height: 8),
+                      Text(_status(),
+                          style: TextStyle(
+                            fontSize: 16,
+                            color: calls.phase == CallPhase.ended && calls.error != null ? AppColors.danger : AppColors.textDim,
+                            fontWeight: calls.phase == CallPhase.active ? FontWeight.w700 : FontWeight.w500,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          )),
+                      const SizedBox(height: 18),
+                      Expanded(child: calls.recorded && !theirVideo ? _LivePanel(calls: calls, accent: p.accent) : const SizedBox()),
+                      _Controls(calls: calls, accent: p.accent),
+                      const SizedBox(height: 28),
+                    ]),
+                  ),
                 ),
               ),
-              child: SafeArea(
-                child: Column(children: [
-                  const SizedBox(height: 12),
-                  calls.recorded
-                      ? RecordingBadge(
-                          label: calls.call?.mode == AppMode.personal
-                              ? 'Personal · recorded temporarily for commitments'
-                              : 'Recording · Commit Call is listening')
-                      : const Pill('Personal · not recorded', color: AppColors.textDim, icon: Icons.lock_rounded),
-                  const SizedBox(height: 28),
-                  _PulsingAvatar(name: calls.peerName, animation: _pulse, pulsing: !active && calls.phase != CallPhase.ended, accent: p.accent),
-                  const SizedBox(height: 18),
-                  Text(calls.peerName.isEmpty ? 'Calling' : calls.peerName,
-                      style: AppType.display(34, weight: FontWeight.w500)),
-                  if (calls.peerDetail.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Text(calls.peerDetail, style: const TextStyle(fontSize: 15, color: AppColors.textDim)),
+              // My own picture, small, top right.
+              if (myVideo)
+                Positioned(
+                  top: MediaQuery.paddingOf(context).top + 56,
+                  right: 16,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(18),
+                    child: Container(
+                      width: 108,
+                      height: 156,
+                      decoration: BoxDecoration(border: Border.all(color: Colors.white24), borderRadius: BorderRadius.circular(18)),
+                      child: engine.videoView(local: true),
                     ),
-                  const SizedBox(height: 8),
-                  Text(_status(),
-                      style: TextStyle(
-                        fontSize: 16,
-                        color: calls.phase == CallPhase.ended && calls.error != null ? AppColors.danger : AppColors.textDim,
-                        fontWeight: calls.phase == CallPhase.active ? FontWeight.w700 : FontWeight.w500,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      )),
-                  const SizedBox(height: 18),
-                  Expanded(child: calls.recorded ? _LivePanel(calls: calls, accent: p.accent) : const SizedBox()),
-                  _Controls(calls: calls, accent: p.accent),
-                  const SizedBox(height: 28),
-                ]),
-              ),
-            ),
+                  ),
+                ),
+            ]),
           );
         },
       ),
@@ -152,10 +194,13 @@ class _PulsePainter extends CustomPainter {
     final c = size.center(Offset.zero);
     for (var i = 0; i < 3; i++) {
       final phase = (t + i / 3) % 1;
-      canvas.drawCircle(c, 52 + phase * 34, Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2
-        ..color = color.withValues(alpha: (1 - phase) * .45));
+      canvas.drawCircle(
+          c,
+          52 + phase * 34,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2
+            ..color = color.withValues(alpha: (1 - phase) * .45));
     }
   }
 
@@ -196,8 +241,7 @@ class _LivePanel extends StatelessWidget {
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
                     Icon(Icons.auto_awesome_rounded, color: accent.withValues(alpha: .7)),
                     const SizedBox(height: 8),
-                    const Text('Commitments you make will appear here',
-                        style: TextStyle(color: AppColors.textFaint, fontSize: 13)),
+                    const Text('Commitments you make will appear here', style: TextStyle(color: AppColors.textFaint, fontSize: 13)),
                   ]),
                 )
               : ListView.builder(
@@ -283,12 +327,25 @@ class _Controls extends StatelessWidget {
     final live = calls.phase == CallPhase.active;
     return Column(children: [
       Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-        _RoundButton(icon: calls.muted ? Icons.mic_off_rounded : Icons.mic_rounded, label: calls.muted ? 'Unmute' : 'Mute', on: calls.muted, onTap: calls.toggleMute),
+        _RoundButton(
+            icon: calls.muted ? Icons.mic_off_rounded : Icons.mic_rounded,
+            label: calls.muted ? 'Unmute' : 'Mute',
+            on: calls.muted,
+            onTap: calls.toggleMute),
         _RoundButton(icon: Icons.volume_up_rounded, label: 'Speaker', on: calls.speaker, onTap: calls.toggleSpeaker),
+        if (calls.video) ...[
+          _RoundButton(
+            icon: calls.cameraOn ? Icons.videocam_rounded : Icons.videocam_off_rounded,
+            label: 'Camera',
+            on: calls.cameraOn,
+            onTap: calls.toggleCamera,
+          ),
+          _RoundButton(icon: Icons.flip_camera_android_rounded, label: 'Flip', on: false, onTap: calls.cameraOn ? calls.flipCamera : null),
+        ],
         if (calls.recorded)
           _RoundButton(
             icon: Icons.flag_rounded,
-            label: calls.flagged.isEmpty ? 'Flag commitment' : 'Flagged ${calls.flagged.length}',
+            label: calls.flagged.isEmpty ? (calls.video ? 'Flag' : 'Flag commitment') : 'Flagged ${calls.flagged.length}',
             on: calls.flagged.isNotEmpty,
             onColor: accent,
             onTap: live ? calls.flagMoment : null,
@@ -330,7 +387,8 @@ class _RoundButton extends StatelessWidget {
             child: InkWell(
               customBorder: const CircleBorder(),
               onTap: onTap,
-              child: SizedBox(width: 64, height: 64, child: Icon(icon, color: on && onColor == null ? AppColors.bg : Colors.white, size: 26)),
+              child:
+                  SizedBox(width: 64, height: 64, child: Icon(icon, color: on && onColor == null ? AppColors.bg : Colors.white, size: 26)),
             ),
           ),
           const SizedBox(height: 8),

@@ -30,6 +30,7 @@ Future<void> placeCall(
   String? calleeUserId,
   String? contactId,
   bool isClient = false,
+  bool video = false,
 }) async {
   final app = AppScope.read(context);
   final calls = app.calls!;
@@ -62,6 +63,7 @@ Future<void> placeCall(
     calleeUserId: calleeUserId,
     contactId: contactId,
     isClient: isClient,
+    video: video,
   );
   if (blocked != null && calls.phase.index <= 1 && context.mounted) {
     nav.pop();

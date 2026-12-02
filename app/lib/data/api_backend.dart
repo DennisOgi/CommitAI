@@ -115,13 +115,14 @@ class ApiBackend extends Backend {
   Future<List<CallRecord>> calls() async => [for (final c in await _req('GET', '/v1/calls')) CallRecord.fromJson(c)];
 
   @override
-  Future<CallStart> startCall({bool pstn = false, String? calleeUserId, String? phone, String? contactId, String? displayName}) async =>
+  Future<CallStart> startCall({bool pstn = false, String? calleeUserId, String? phone, String? contactId, String? displayName, bool video = false}) async =>
       CallStart.fromJson(await _req('POST', '/v1/calls', body: {
         'channel': pstn ? 'pstn' : 'app',
         'callee_user_id': calleeUserId,
         'phone': phone,
         'contact_id': contactId,
         'display_name': displayName,
+        if (video) 'video': true,
       }));
 
   @override
@@ -304,6 +305,7 @@ class ApiBackend extends Backend {
             callId: j['call_id'] as String,
             callerName: (j['caller_name'] as String?) ?? 'Caller',
             recorded: j['recorded'] == true,
+            video: j['video'] == true,
             mode: j['mode'] == 'corporate' ? AppMode.corporate : AppMode.personal,
             roomUrl: j['room_url'] as String?,
           )

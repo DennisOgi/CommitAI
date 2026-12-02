@@ -5,6 +5,8 @@ import 'data/backend.dart';
 import 'screens/auth/onboarding_screen.dart';
 import 'screens/auth/welcome_screen.dart';
 import 'screens/call/incoming_call_screen.dart';
+import 'screens/chat/chat_screen.dart';
+import 'services/reminder_service.dart';
 import 'screens/home/home_shell.dart';
 import 'services/push_service.dart';
 import 'state/app_state.dart';
@@ -28,6 +30,14 @@ class _CommitAppState extends State<CommitApp> {
     super.initState();
     state.boot();
     state.incoming.addListener(_onIncoming);
+    // Tapping a message notification opens that chat.
+    ReminderService.onTap = (payload) {
+      if (!payload.startsWith('chat:')) return;
+      final parts = payload.substring(5).split('|');
+      if (parts.length < 3 || state.chat == null) return;
+      navigatorKey.currentState?.push(MaterialPageRoute(
+          builder: (_) => ChatScreen(conversationId: parts[0], otherId: parts[1], otherName: parts.sublist(2).join('|'))));
+    };
     state.addListener(_onState);
   }
 

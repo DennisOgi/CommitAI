@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
+
 import '../data/demo_backend.dart';
 import 'call_engine.dart';
 
@@ -22,7 +24,20 @@ class DemoCallEngine implements CallEngine {
   void _at(int ms, void Function() f) => _timers.add(Timer(Duration(milliseconds: ms), f));
 
   @override
-  Future<void> join({required String roomUrl, required String token, required String userName}) async {
+  @override
+  Future<void> setCamera(bool on) async {}
+
+  @override
+  Future<void> flipCamera() async {}
+
+  @override
+  bool get remoteVideoOn => false;
+
+  @override
+  Widget videoView({required bool local}) => const SizedBox.expand();
+
+  @override
+  Future<void> join({required String roomUrl, required String token, required String userName, bool video = false}) async {
     _at(300, () => _events.add(EngineJoined()));
     _at(2600, () {
       backend.markAnswered(callId);

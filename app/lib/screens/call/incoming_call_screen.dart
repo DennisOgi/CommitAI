@@ -118,7 +118,12 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> with SingleTick
             Text(parts.first, style: AppType.display(38, weight: FontWeight.w500)),
             if (parts.length > 1) Text(parts.last, style: const TextStyle(fontSize: 16, color: AppColors.textDim)),
             const SizedBox(height: 6),
-            const Text('Incoming call · Commit Call', style: TextStyle(color: AppColors.textDim, fontSize: 15)),
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              if (widget.call.video) const Icon(Icons.videocam_rounded, size: 18, color: AppColors.textDim),
+              if (widget.call.video) const SizedBox(width: 6),
+              Text(widget.call.video ? 'Incoming video call' : 'Incoming call · Commit Call',
+                  style: const TextStyle(color: AppColors.textDim, fontSize: 15)),
+            ]),
             const Spacer(flex: 2),
             Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, crossAxisAlignment: CrossAxisAlignment.end, children: [
               Padding(

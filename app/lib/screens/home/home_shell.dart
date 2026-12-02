@@ -10,6 +10,7 @@ import '../../widgets/common.dart';
 import '../../widgets/phone_sheet.dart';
 import '../auth/corporate_login_sheet.dart';
 import '../commitments/commitments_screen.dart';
+import '../chat/chats_screen.dart';
 import '../team/company_screens.dart';
 import '../team/dashboard_screen.dart';
 import 'contacts_screen.dart';
@@ -32,6 +33,7 @@ class _Tab {
 }
 
 class _HomeShellState extends State<HomeShell> {
+  static final _noChat = ValueNotifier(0);
   int _index = 0;
 
   @override
@@ -49,6 +51,7 @@ class _HomeShellState extends State<HomeShell> {
 
   List<_Tab> _tabs(AppState app) => [
         _Tab('Calls', Icons.history_rounded, Icons.history_rounded, () => const RecentsScreen()),
+        if (app.chat != null) _Tab('Chats', Icons.chat_bubble_outline_rounded, Icons.chat_bubble_rounded, () => const ChatsScreen()),
         _Tab('Keypad', Icons.dialpad_rounded, Icons.dialpad_rounded, () => const KeypadScreen()),
         _Tab(app.corporate ? 'Clients' : 'Contacts', Icons.people_outline_rounded, Icons.people_rounded, () => const ContactsScreen()),
         // Personal mode has commitments too (from recorded personal calls, private to the user).
@@ -347,10 +350,15 @@ class _HomeShellState extends State<HomeShell> {
             ),
           ),
         ),
-        bottomNavigationBar: Dock(
-          index: _index,
-          onSelect: (i) => setState(() => _index = i),
-          items: [for (final t in tabs) DockItem(t.label, t.icon, t.selectedIcon)],
+        bottomNavigationBar: ListenableBuilder(
+          listenable: app.chat ?? _noChat,
+          builder: (context, _) => Dock(
+            index: _index,
+            onSelect: (i) => setState(() => _index = i),
+            items: [
+              for (final t in tabs) DockItem(t.label, t.icon, t.selectedIcon, badge: t.label == 'Chats' ? app.chat?.unreadTotal ?? 0 : 0),
+            ],
+          ),
         ),
       ),
     );

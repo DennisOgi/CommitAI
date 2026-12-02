@@ -232,3 +232,15 @@ def test_caller_sees_ringing_only_once_the_other_phone_rings(c):
     assert c.get("/v1/calls/incoming", headers=H(CHIDI)).json()                           # Chidi's phone rings
     assert c.get(f"/v1/calls/{mine}", headers=H(TUNDE)).json()["peer_ringing"] is True    # "Ringing…"
     c.post(f"/v1/calls/{mine}/end", headers=H(TUNDE))
+
+
+def test_video_call_flag_reaches_the_other_phone(c):
+    c.post("/v1/presence", headers=H(CHIDI), json={"mode": "personal"})
+    c.post("/v1/presence", headers=H(TUNDE), json={"mode": "personal"})
+    r = c.post("/v1/calls", headers=H(TUNDE), json={"channel": "app", "callee_user_id": CHIDI, "video": True}).json()
+    assert r["call"]["video"] is True
+    inc = c.get("/v1/calls/incoming", headers=H(CHIDI)).json()
+    assert inc[0]["video"] is True
+    acc = c.post(f"/v1/calls/{inc[0]['call_id']}/accept", headers=H(CHIDI)).json()
+    assert acc["video"] is True
+    c.post(f"/v1/calls/{r['call']['id']}/end", headers=H(TUNDE))

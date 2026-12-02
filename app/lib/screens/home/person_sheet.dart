@@ -9,6 +9,7 @@ import '../../widgets/common.dart';
 import '../../widgets/tiles.dart';
 import '../call/call_actions.dart';
 import '../call/call_detail_screen.dart';
+import '../chat/chat_screen.dart';
 import '../commitments/commitment_detail_screen.dart';
 
 /// Everything you can do with someone, from a tap on their name: call (app or phone),
@@ -63,6 +64,93 @@ class _PersonSheet extends StatelessWidget {
   final bool callHasDetail;
   final bool isClient;
 
+  /// Call -> how: Commit Call (internet voice), video, or the phone network (mobile / landline).
+  Future<void> _callOptions(BuildContext context) {
+    final app = AppScope.read(context);
+    final onApp = userId != null;
+    final pstnReady = app.pstnCalls && phone != null;
+    final root = Navigator.of(context);
+    void go(VoidCallback f) {
+      Navigator.pop(context); // the options
+      root.pop(); // this sheet
+      f();
+    }
+
+    Widget option(IconData icon, String title, String subtitle, VoidCallback? onTap, {bool soon = false}) => ListTile(
+          enabled: onTap != null,
+          leading: CircleAvatar(
+            backgroundColor: (onTap == null ? AppColors.textFaint : app.palette.accent).withValues(alpha: .14),
+            child: Icon(icon, color: onTap == null ? AppColors.textFaint : app.palette.accent),
+          ),
+          title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+          subtitle: Text(subtitle),
+          trailing: soon ? const Pill('Soon', color: AppColors.textDim, dense: true) : null,
+          onTap: onTap,
+        );
+
+    return showModalBottomSheet<void>(
+      context: context,
+      builder: (_) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Text('Call ${name.split(' ').first}', style: AppType.display(20, weight: FontWeight.w600)),
+            ),
+            option(Icons.wifi_calling_3_rounded, 'Commit Call', onApp ? 'Voice over the internet \u00b7 free' : 'Not on Commit Call yet',
+                onApp ? () => go(() => placeCall(context, name: name, calleeUserId: userId, contactId: contactId, isClient: isClient)) : null),
+            option(Icons.videocam_rounded, 'Video call', onApp ? 'Face to face \u00b7 free' : 'Not on Commit Call yet',
+                onApp ? () => go(() => placeCall(context, name: name, calleeUserId: userId, contactId: contactId, isClient: isClient, video: true)) : null),
+            option(Icons.phone_android_rounded, 'Mobile (GSM)', phone == null ? 'No number saved' : prettyPhone(phone),
+                pstnReady ? () => go(() => placeCall(context, name: name, pstn: true, phone: phone, contactId: contactId, isClient: isClient)) : null,
+                soon: !app.pstnCalls),
+            option(Icons.phone_rounded, 'Landline', phone == null ? 'No number saved' : prettyPhone(phone),
+                pstnReady ? () => go(() => placeCall(context, name: name, pstn: true, phone: phone, contactId: contactId, isClient: isClient)) : null,
+                soon: !app.pstnCalls),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  /// Message someone who isn't on Commit Call: invite them by SMS or WhatsApp.
+  Future<void> _inviteOptions(BuildContext context, String digits) {
+    const invite = 'Let\u2019s talk on Commit Call: free calls, video and messages. Download Commit Call and sign up with your number.';
+    return showModalBottomSheet<void>(
+      context: context,
+      builder: (s) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+              child: Text('${name.split(' ').first} isn\u2019t on Commit Call yet', style: AppType.display(20, weight: FontWeight.w600)),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Text('Invite them to chat here for free.', style: TextStyle(color: AppColors.textDim)),
+            ),
+            if (phone != null)
+              ListTile(
+                leading: const Icon(Icons.sms_rounded),
+                title: const Text('Invite by SMS'),
+                onTap: () => _open(context, Uri(scheme: 'sms', path: phone, queryParameters: {'body': invite})),
+              ),
+            if (digits.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.chat_rounded),
+                title: const Text('Invite on WhatsApp'),
+                onTap: () => _open(context, Uri.parse('https://wa.me/$digits?text=${Uri.encodeComponent(invite)}')),
+              ),
+            if (phone == null)
+              const ListTile(leading: Icon(Icons.info_outline_rounded), title: Text('Add their phone number to invite them.')),
+          ]),
+        ),
+      ),
+    );
+  }
+
   Future<void> _open(BuildContext context, Uri uri) async {
     final ok = await launchUrl(uri, mode: LaunchMode.externalApplication).catchError((_) => false);
     if (!ok && context.mounted) toast(context, 'No app on this phone can open that.', icon: Icons.error_outline_rounded);
@@ -94,19 +182,17 @@ class _PersonSheet extends StatelessWidget {
             child: Center(child: Pill('On Commit Call', color: app.palette.accent, dense: true, icon: Icons.verified_rounded)),
           ),
         const SizedBox(height: 18),
+        // Two actions: Call (choose how) and Message (Commit Call chat).
         Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-          if (userId != null)
-            _Action(Icons.wifi_calling_3_rounded, 'App call', () {
+          _Action(Icons.call_rounded, 'Call', () => _callOptions(context)),
+          _Action(Icons.chat_bubble_rounded, 'Message', () {
+            if (userId != null) {
               close();
-              placeCall(context, name: name, calleeUserId: userId, contactId: contactId, isClient: isClient);
-            }),
-          if (phone != null)
-            _Action(Icons.call_rounded, app.pstnCalls || userId != null ? 'Call' : 'Call (soon)', () {
-              close();
-              placeCall(context, name: name, pstn: true, phone: phone, contactId: contactId, isClient: isClient);
-            }),
-          if (phone != null) _Action(Icons.sms_rounded, 'Message', () => _open(context, Uri(scheme: 'sms', path: phone))),
-          if (digits.isNotEmpty) _Action(Icons.chat_rounded, 'WhatsApp', () => _open(context, Uri.parse('https://wa.me/$digits'))),
+              openChatWith(context, userId: userId!, name: name);
+            } else {
+              _inviteOptions(context, digits);
+            }
+          }),
         ]),
         const SizedBox(height: 22),
         SectionLabel('Commitments with $first', padding: const EdgeInsets.fromLTRB(0, 0, 0, 8)),
