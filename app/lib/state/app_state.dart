@@ -8,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart' as perm;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' as sb;
 
+import '../agenda/agenda.dart';
 import '../call/call_controller.dart';
 import '../call/call_service.dart';
 import '../chat/chat_service.dart';
@@ -369,6 +370,16 @@ class AppState extends ChangeNotifier {
     } catch (_) {
       // Offline: keep the reminders already scheduled.
     }
+    // Calendar appointments and my own reminders (next 2 weeks), by their priority.
+    try {
+      AgendaStore.instance.scope(session!.profile.id);
+      final now = DateTime.now();
+      await ReminderService.instance.syncAgenda(
+        mine: await AgendaStore.instance.reminders(),
+        events: await CalendarService.events(now, now.add(const Duration(days: 14))),
+        eventPriority: await AgendaStore.instance.eventPriorities(),
+      );
+    } catch (_) {}
   }
 
   bool get recordsPersonalCalls => session?.profile.recordPersonalCalls ?? true;

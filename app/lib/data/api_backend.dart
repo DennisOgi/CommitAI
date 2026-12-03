@@ -208,6 +208,10 @@ class ApiBackend extends Backend {
       _req('POST', '/v1/corporate/pin', body: {'current_pin': currentPin, 'new_pin': newPin});
 
   @override
+  Future<void> updateCommitmentPriority(String id, String priority) =>
+      _req('PATCH', '/v1/commitments/$id', body: {'priority': priority});
+
+  @override
   Future<OrgOverview> orgOverview() async => OrgOverview.fromJson(await _req('GET', '/v1/org'));
 
   @override

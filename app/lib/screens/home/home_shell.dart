@@ -10,11 +10,11 @@ import '../../widgets/common.dart';
 import '../../widgets/phone_sheet.dart';
 import '../auth/corporate_login_sheet.dart';
 import '../commitments/commitments_screen.dart';
+import '../agenda/agenda_screen.dart';
 import '../chat/chats_screen.dart';
 import '../team/company_screens.dart';
 import '../team/dashboard_screen.dart';
 import 'contacts_screen.dart';
-import 'keypad_screen.dart';
 import 'recents_screen.dart';
 
 class HomeShell extends StatefulWidget {
@@ -52,7 +52,7 @@ class _HomeShellState extends State<HomeShell> {
   List<_Tab> _tabs(AppState app) => [
         _Tab('Calls', Icons.history_rounded, Icons.history_rounded, () => const RecentsScreen()),
         if (app.chat != null) _Tab('Chats', Icons.chat_bubble_outline_rounded, Icons.chat_bubble_rounded, () => const ChatsScreen()),
-        _Tab('Keypad', Icons.dialpad_rounded, Icons.dialpad_rounded, () => const KeypadScreen()),
+        _Tab('Agenda', Icons.event_note_outlined, Icons.event_note_rounded, () => const AgendaScreen()),
         _Tab(app.corporate ? 'Clients' : 'Contacts', Icons.people_outline_rounded, Icons.people_rounded, () => const ContactsScreen()),
         // Personal mode has commitments too (from recorded personal calls, private to the user).
         _Tab('Commitments', Icons.handshake_outlined, Icons.handshake_rounded, () => const CommitmentsScreen()),

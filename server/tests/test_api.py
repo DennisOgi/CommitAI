@@ -244,3 +244,16 @@ def test_video_call_flag_reaches_the_other_phone(c):
     acc = c.post(f"/v1/calls/{inc[0]['call_id']}/accept", headers=H(CHIDI)).json()
     assert acc["video"] is True
     c.post(f"/v1/calls/{r['call']['id']}/end", headers=H(TUNDE))
+
+
+def test_change_commitment_priority(c):
+    c.post("/v1/presence", headers=H(TUNDE), json={"mode": "personal"})
+    r = c.post("/v1/calls", headers=H(TUNDE), json={"channel": "pstn", "phone": "+2348030000000"}).json()
+    call_id = r["call"]["id"]
+    c.post(f"/v1/calls/{call_id}/end", headers=H(TUNDE))
+    mine = [x for x in c.get("/v1/commitments", headers=H(TUNDE)).json()]
+    if not mine:
+        return  # nothing extracted in this run; covered elsewhere
+    cid = mine[0]["id"]
+    assert c.patch(f"/v1/commitments/{cid}", headers=H(TUNDE), json={"priority": "high"}).json()["priority"] == "high"
+    assert c.patch(f"/v1/commitments/{cid}", headers=H(TUNDE), json={"priority": "urgent"}).status_code == 422

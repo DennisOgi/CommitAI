@@ -65,6 +65,9 @@ abstract class Backend {
   /// The employee flagged a moment of a live work call as a commitment.
   Future<void> flagMoment(String callId, int offsetMs) async {}
 
+  /// How hard the app reminds about a commitment: "low" | "medium" | "high".
+  Future<void> updateCommitmentPriority(String id, String priority) async {}
+
   // ---- Company onboarding (not available in the demo) ----
   Never _noDemo() => throw UnsupportedError('Not available in the demo.');
 

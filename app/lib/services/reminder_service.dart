@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
+import '../agenda/agenda.dart';
 import '../models/models.dart';
 
 /// Deadline reminders scheduled on the phone itself.
@@ -23,17 +24,9 @@ class ReminderService {
 
   static bool get supported => !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
 
-  static const _channel = AndroidNotificationDetails(
-    'commitment_reminders',
-    'Commitment reminders',
-    channelDescription: 'Reminders before your commitments are due',
-    importance: Importance.high,
-    priority: Priority.high,
-  );
-  static const _details = NotificationDetails(android: _channel, iOS: DarwinNotificationDetails());
 
   /// Tapping a notification: its payload (e.g. "chat:<conversation>|<user>|<name>").
-  static void Function(String payload)? onTap;
+  static void Function(String payload, String? action)? onTap;
 
   Future<void> _init() async {
     if (_ready || !supported) return;
@@ -45,14 +38,14 @@ class ReminderService {
       ),
       onDidReceiveNotificationResponse: (r) {
         final p = r.payload;
-        if (p != null) onTap?.call(p);
+        if (p != null) onTap?.call(p, r.actionId);
       },
     );
     _ready = true;
     // Opened the app by tapping a notification while it was closed.
     final launch = await _plugin.getNotificationAppLaunchDetails();
     final p = launch?.notificationResponse?.payload;
-    if ((launch?.didNotificationLaunchApp ?? false) && p != null) onTap?.call(p);
+    if ((launch?.didNotificationLaunchApp ?? false) && p != null) onTap?.call(p, launch?.notificationResponse?.actionId);
   }
 
   static const _messages = NotificationDetails(
@@ -97,46 +90,235 @@ class ReminderService {
     await _plugin.resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>()?.requestPermissions(alert: true, sound: true);
   }
 
-  /// Replace this mode's reminders with ones for [items] (only the user's own, live, dated ones).
+  // ------------------------------------------------------------------ priority --
+  // low    -> a quiet notification
+  // medium -> a notification with an alarm beep
+  // high   -> rings like an incoming call (full screen, ringtone on repeat) until answered
+
+  static const _quiet = NotificationDetails(
+    android: AndroidNotificationDetails(
+      'remind_quiet',
+      'Reminders (low priority)',
+      channelDescription: 'Quiet reminders',
+      importance: Importance.defaultImportance,
+      priority: Priority.defaultPriority,
+      playSound: false,
+      enableVibration: false,
+    ),
+    iOS: DarwinNotificationDetails(presentSound: false),
+  );
+
+  static final _beep = NotificationDetails(
+    android: AndroidNotificationDetails(
+      'remind_alarm',
+      'Reminders (medium priority)',
+      channelDescription: 'Reminders with an alarm beep',
+      importance: Importance.high,
+      priority: Priority.high,
+      sound: const UriAndroidNotificationSound('content://settings/system/alarm_alert'),
+      audioAttributesUsage: AudioAttributesUsage.alarm,
+      enableVibration: true,
+      vibrationPattern: Int64List.fromList([0, 500, 300, 500]),
+    ),
+    iOS: const DarwinNotificationDetails(presentSound: true),
+  );
+
+  static final _call = NotificationDetails(
+    android: AndroidNotificationDetails(
+      'remind_call',
+      'Reminders (high priority)',
+      channelDescription: 'Important reminders that ring like a call',
+      importance: Importance.max,
+      priority: Priority.max,
+      category: AndroidNotificationCategory.alarm,
+      fullScreenIntent: true,
+      sound: const UriAndroidNotificationSound('content://settings/system/ringtone'),
+      audioAttributesUsage: AudioAttributesUsage.alarm,
+      enableVibration: true,
+      vibrationPattern: Int64List.fromList([0, 900, 600, 900, 600, 900]),
+      additionalFlags: Int32List.fromList([4]), // FLAG_INSISTENT: keeps ringing until handled
+      ongoing: true,
+      autoCancel: false,
+      timeoutAfter: 90000, // stop ringing after 90 s if ignored
+      visibility: NotificationVisibility.public,
+      actions: const [
+        AndroidNotificationAction('done', 'Done', showsUserInterface: true, cancelNotification: true),
+        AndroidNotificationAction('snooze', 'Snooze 10 min', showsUserInterface: true, cancelNotification: true),
+      ],
+    ),
+    iOS: const DarwinNotificationDetails(presentSound: true, interruptionLevel: InterruptionLevel.timeSensitive),
+  );
+
+  NotificationDetails _details(_Style s) => switch (s) { _Style.quiet => _quiet, _Style.beep => _beep, _Style.call => _call };
+
+  /// When to remind, by priority, for a commitment deadline.
+  static List<(Duration, _Style, String)> _deadlinePlan(PriorityLevel p) => switch (p) {
+        PriorityLevel.low => [(const Duration(hours: 2), _Style.quiet, 'Due in 2 hours')],
+        PriorityLevel.medium => [
+            (const Duration(days: 1), _Style.beep, 'Due tomorrow'),
+            (const Duration(hours: 2), _Style.beep, 'Due in 2 hours'),
+          ],
+        PriorityLevel.high => [
+            (const Duration(days: 1), _Style.beep, 'Due tomorrow'),
+            (const Duration(hours: 2), _Style.beep, 'Due in 2 hours'),
+            (const Duration(minutes: 30), _Style.call, 'Due in 30 minutes'),
+          ],
+      };
+
+  /// When to remind, by priority, for an appointment.
+  static List<(Duration, _Style, String)> _appointmentPlan(PriorityLevel p) => switch (p) {
+        PriorityLevel.low => [(const Duration(minutes: 15), _Style.quiet, 'In 15 minutes')],
+        PriorityLevel.medium => [(const Duration(minutes: 30), _Style.beep, 'In 30 minutes')],
+        PriorityLevel.high => [
+            (const Duration(hours: 1), _Style.beep, 'In 1 hour'),
+            (const Duration(minutes: 10), _Style.call, 'Starting in 10 minutes'),
+          ],
+      };
+
+  /// A reminder the user set for an exact time: at that time, styled by priority.
+  static List<(Duration, _Style, String)> _atPlan(PriorityLevel p) =>
+      [(Duration.zero, switch (p) { PriorityLevel.low => _Style.quiet, PriorityLevel.medium => _Style.beep, PriorityLevel.high => _Style.call }, 'Reminder')];
+
+  Future<List<String>> _schedule({
+    required String key,
+    required String kind, // c = commitment, r = my reminder, e = calendar appointment
+    required String id,
+    required String what,
+    required DateTime when,
+    required List<(Duration, _Style, String)> plan,
+  }) async {
+    final now = DateTime.now();
+    final ids = <String>[];
+    for (final (i, (lead, style, title)) in plan.indexed) {
+      final at = when.subtract(lead);
+      if (!at.isAfter(now)) continue;
+      final nid = _hash('$key:$id:$i');
+      await _plugin.zonedSchedule(
+        id: nid,
+        scheduledDate: tz.TZDateTime.from(at.toUtc(), tz.UTC),
+        notificationDetails: _details(style),
+        androidScheduleMode: style == _Style.quiet ? AndroidScheduleMode.inexactAllowWhileIdle : AndroidScheduleMode.exactAllowWhileIdle,
+        title: style == _Style.call ? '$title · $what' : title,
+        body: style == _Style.call ? 'Commit Call reminder' : what,
+        payload: 'remind:$kind:$id:${when.millisecondsSinceEpoch}:${style.name}:$what',
+      );
+      ids.add('$nid');
+    }
+    return ids;
+  }
+
+  Future<void> _cancelKey(SharedPreferences prefs, String key) async {
+    for (final id in prefs.getStringList(key) ?? const <String>[]) {
+      await _plugin.cancel(id: int.parse(id));
+    }
+  }
+
+  /// Replace this mode's commitment reminders (only the user's own, live, dated ones), by priority.
   Future<void> sync(AppMode mode, List<Commitment> items) async {
     if (!supported) return;
     try {
       await _init();
       final prefs = await SharedPreferences.getInstance();
       final key = 'reminder_ids_${mode.name}';
-      for (final id in prefs.getStringList(key) ?? const <String>[]) {
-        await _plugin.cancel(id: int.parse(id));
-      }
-      final now = DateTime.now();
+      await _cancelKey(prefs, key);
       final scheduled = <String>[];
       for (final c in items) {
         if (c.byClient || !c.isLive || c.dueAt == null) continue;
-        final due = c.dueAt!;
-        final what = c.clientName == null ? c.title : '${c.title} · ${c.clientName}';
-        for (final (stage, lead, title) in [
-          (0, const Duration(days: 1), 'Due tomorrow'),
-          (1, const Duration(hours: 2), 'Due in 2 hours'),
-        ]) {
-          final at = due.subtract(lead);
-          if (!at.isAfter(now)) continue;
-          final id = _id(mode, c.id, stage);
-          await _plugin.zonedSchedule(
-            id: id,
-            scheduledDate: tz.TZDateTime.from(at.toUtc(), tz.UTC),
-            notificationDetails: _details,
-            androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-            title: title,
-            body: what,
-            payload: c.id,
-          );
-          scheduled.add('$id');
-        }
+        scheduled.addAll(await _schedule(
+          key: 'c${mode.name}',
+          kind: 'c',
+          id: c.id,
+          what: c.clientName == null ? c.title : '${c.title} · ${c.clientName}',
+          when: c.dueAt!,
+          plan: _deadlinePlan(PriorityLevel.parse(c.priority)),
+        ));
       }
       await prefs.setStringList(key, scheduled);
     } catch (e) {
       // Reminders are a convenience; never let them break the app.
       debugPrint('reminder sync failed: $e');
     }
+  }
+
+  /// Replace the reminders for the user's own reminders and calendar appointments (next 2 weeks).
+  Future<void> syncAgenda({required List<MyReminder> mine, required List<CalEvent> events, required Map<int, PriorityLevel> eventPriority}) async {
+    if (!supported) return;
+    try {
+      await _init();
+      final prefs = await SharedPreferences.getInstance();
+      const key = 'reminder_ids_agenda';
+      await _cancelKey(prefs, key);
+      final horizon = DateTime.now().add(const Duration(days: 14));
+      final scheduled = <String>[];
+      final linked = {for (final r in mine) if (r.calendarEventId != null) r.calendarEventId};
+      for (final r in mine) {
+        if (r.done || r.at.isAfter(horizon)) continue;
+        scheduled.addAll(await _schedule(key: 'r', kind: 'r', id: r.id, what: r.title, when: r.at, plan: _atPlan(r.priority)));
+      }
+      for (final e in events) {
+        if (e.allDay || linked.contains(e.id) || e.begin.isAfter(horizon)) continue; // my own: reminded above
+        final p = eventPriority[e.id] ?? PriorityLevel.low;
+        scheduled.addAll(await _schedule(
+            key: 'e', kind: 'e', id: '${e.id}', what: e.title, when: e.begin, plan: _appointmentPlan(p)));
+      }
+      await prefs.setStringList(key, scheduled);
+    } catch (e) {
+      debugPrint('agenda reminder sync failed: $e');
+    }
+  }
+
+  /// "Snooze 10 min": remind again in 10 minutes, the same way.
+  Future<void> snooze(String payload) async {
+    if (!supported) return;
+    final parts = payload.split(':');
+    if (parts.length < 6) return;
+    final style = _Style.values.firstWhere((x) => x.name == parts[4], orElse: () => _Style.beep);
+    final what = parts.sublist(5).join(':');
+    try {
+      await _init();
+      await _plugin.zonedSchedule(
+        id: _hash('snooze:$payload:${DateTime.now().millisecondsSinceEpoch}'),
+        scheduledDate: tz.TZDateTime.now(tz.UTC).add(const Duration(minutes: 10)),
+        notificationDetails: _details(style),
+        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+        title: style == _Style.call ? 'Reminder · $what' : 'Reminder',
+        body: style == _Style.call ? 'Commit Call reminder' : what,
+        payload: payload,
+      );
+    } catch (_) {}
+  }
+
+  /// A high-priority reminder ringing right now (its payload), if any: the app shows its call
+  /// screen when opened from the full-screen alert or brought back while it rings.
+  Future<String?> ringingReminder() async {
+    if (!supported) return null;
+    try {
+      await _init();
+      for (final n in await _plugin.getActiveNotifications()) {
+        final p = n.payload ?? '';
+        if (p.startsWith('remind:') && p.split(':').length > 4 && p.split(':')[4] == 'call') return p;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Stop a ringing reminder (it's on screen now).
+  Future<void> stopRinging() async {
+    if (!supported || !_ready) return;
+    try {
+      final active = await _plugin.getActiveNotifications();
+      for (final n in active) {
+        if ((n.payload ?? '').startsWith('remind:') && n.id != null) await _plugin.cancel(id: n.id!);
+      }
+    } catch (_) {}
+  }
+
+  static int _hash(String s) {
+    var h = 0;
+    for (final unit in s.codeUnits) {
+      h = (h * 31 + unit) & 0x7fffffff;
+    }
+    return h;
   }
 
   /// Remove every reminder (e.g. on sign-out).
@@ -149,15 +331,10 @@ class ReminderService {
       for (final m in AppMode.values) {
         await prefs.remove('reminder_ids_${m.name}');
       }
+      await prefs.remove('reminder_ids_agenda');
     } catch (_) {}
   }
 
-  /// A stable 31-bit notification id per (mode, commitment, stage).
-  static int _id(AppMode mode, String commitmentId, int stage) {
-    var h = 0;
-    for (final unit in '${mode.name}:$commitmentId:$stage'.codeUnits) {
-      h = (h * 31 + unit) & 0x7fffffff;
-    }
-    return h;
-  }
 }
+
+enum _Style { quiet, beep, call }

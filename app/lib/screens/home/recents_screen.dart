@@ -9,6 +9,7 @@ import '../../widgets/tiles.dart';
 import '../call/call_actions.dart';
 import '../call/post_call_review_screen.dart';
 import '../call/review_actions.dart';
+import 'keypad_screen.dart';
 import 'person_sheet.dart';
 
 class RecentsScreen extends StatelessWidget {
@@ -34,7 +35,15 @@ class RecentsScreen extends StatelessWidget {
         return RefreshIndicator(
           onRefresh: reload,
           child: ListView(padding: const EdgeInsets.only(bottom: 110), children: [
-            const PageTitle('Calls'),
+            PageTitle(
+              'Calls',
+              trailing: IconButton.filledTonal(
+                tooltip: 'Keypad',
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => Scaffold(appBar: AppBar(title: const Text('Keypad')), body: const KeypadScreen()))),
+                icon: const Icon(Icons.dialpad_rounded),
+              ),
+            ),
             if (pending.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),

@@ -4,6 +4,9 @@ import 'core/theme.dart';
 import 'data/backend.dart';
 import 'screens/auth/onboarding_screen.dart';
 import 'screens/auth/welcome_screen.dart';
+import 'agenda/agenda.dart';
+import 'models/models.dart';
+import 'screens/agenda/reminder_call_screen.dart';
 import 'screens/call/incoming_call_screen.dart';
 import 'screens/chat/chat_screen.dart';
 import 'services/reminder_service.dart';
@@ -21,7 +24,7 @@ class CommitApp extends StatefulWidget {
   State<CommitApp> createState() => _CommitAppState();
 }
 
-class _CommitAppState extends State<CommitApp> {
+class _CommitAppState extends State<CommitApp> with WidgetsBindingObserver {
   final state = AppState();
   Backend? _pushedFor;
 
@@ -29,9 +32,14 @@ class _CommitAppState extends State<CommitApp> {
   void initState() {
     super.initState();
     state.boot();
+    WidgetsBinding.instance.addObserver(this);
     state.incoming.addListener(_onIncoming);
     // Tapping a message notification opens that chat.
-    ReminderService.onTap = (payload) {
+    ReminderService.onTap = (payload, action) {
+      if (payload.startsWith('remind:')) {
+        _onReminder(payload, action);
+        return;
+      }
       if (!payload.startsWith('chat:')) return;
       final parts = payload.substring(5).split('|');
       if (parts.length < 3 || state.chat == null) return;
@@ -42,11 +50,62 @@ class _CommitAppState extends State<CommitApp> {
   }
 
   void _onState() {
+    if (state.status == AuthStatus.ready) _checkRingingReminder();
     final b = state.backend;
     if (b != null && b != _pushedFor) {
       _pushedFor = b;
       PushService.init(b).catchError((_) {});
     }
+  }
+
+  bool _reminderOnScreen = false;
+
+  /// A reminder notification was tapped, or its Done / Snooze button pressed.
+  Future<void> _onReminder(String payload, String? action) async {
+    final parts = payload.split(':');
+    if (action == 'snooze') {
+      await ReminderService.instance.snooze(payload);
+      return;
+    }
+    if (action == 'done' && parts.length > 2) {
+      final kind = parts[1], id = parts[2];
+      try {
+        if (kind == 'c') {
+          await state.backend?.updateCommitment(id, status: CommitmentStatus.fulfilled);
+          state.refresh();
+          await state.syncReminders();
+        } else if (kind == 'r') {
+          final all = await AgendaStore.instance.reminders();
+          final r = all.where((x) => x.id == id).firstOrNull;
+          if (r != null) {
+            r.done = true;
+            await AgendaStore.instance.update(r);
+          }
+        }
+      } catch (_) {}
+      return;
+    }
+    if (parts.length > 4 && parts[4] == 'call') _showReminderCall(payload);
+  }
+
+  void _showReminderCall(String payload) {
+    if (_reminderOnScreen || navigatorKey.currentState == null) return;
+    _reminderOnScreen = true;
+    navigatorKey.currentState!
+        .push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => ReminderCallScreen(payload: payload)))
+        .whenComplete(() => _reminderOnScreen = false);
+  }
+
+  /// Opened from the full-screen alert (or brought back) while a high-priority reminder rings.
+  Future<void> _checkRingingReminder() async {
+    if (state.status != AuthStatus.ready) return;
+    final p = await ReminderService.instance.ringingReminder();
+    if (p != null) _showReminderCall(p);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState s) {
+    if (s == AppLifecycleState.resumed) _checkRingingReminder();
   }
 
   void _onIncoming() {
@@ -65,6 +124,7 @@ class _CommitAppState extends State<CommitApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     state.incoming.removeListener(_onIncoming);
     state.removeListener(_onState);
     state.dispose();

@@ -220,6 +220,7 @@ class _PermissionsPageState extends State<_PermissionsPage> {
     Permission.microphone: null,
     Permission.notification: null,
     Permission.contacts: null,
+    Permission.calendarFullAccess: null,
   };
   bool _importing = false;
   String? _imported;
@@ -271,7 +272,7 @@ class _PermissionsPageState extends State<_PermissionsPage> {
   @override
   Widget build(BuildContext context) => _Page(
         kicker: 'Permissions',
-        title: 'Three things to allow.',
+        title: 'A few things to allow.',
         body: 'Asked once now, so a call never stalls on a pop-up.',
         art: const SizedBox.shrink(),
         footer: Column(children: [
@@ -300,6 +301,14 @@ class _PermissionsPageState extends State<_PermissionsPage> {
                     'See which of your contacts are on Commit Call and call them free. Kept private to you, never shared with your company.',
             status: _status[Permission.contacts],
             onAllow: () => _ask(Permission.contacts),
+          ),
+          const SizedBox(height: 10),
+          _PermissionRow(
+            icon: Icons.event_rounded,
+            title: 'Calendar',
+            why: 'Your appointments in the Agenda, with reminders as loud as they matter.',
+            status: _status[Permission.calendarFullAccess],
+            onAllow: () => _ask(Permission.calendarFullAccess),
           ),
         ]),
       );

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/format.dart';
+import '../../agenda/agenda.dart';
 import '../../core/theme.dart';
 import '../../models/models.dart';
 import '../../state/app_state.dart';
@@ -17,6 +18,24 @@ class CommitmentDetailScreen extends StatefulWidget {
 
 class _CommitmentDetailScreenState extends State<CommitmentDetailScreen> {
   late Commitment c = widget.commitment;
+  late PriorityLevel _priority = PriorityLevel.parse(widget.commitment.priority);
+
+  Future<void> _setPriority(PriorityLevel p) async {
+    final app = AppScope.read(context);
+    final before = _priority;
+    setState(() => _priority = p);
+    try {
+      await app.backend!.updateCommitmentPriority(c.id, p.name);
+      app.refresh();
+      await app.syncReminders();
+      if (mounted) toast(context, '${p.label} priority: ${p.how.toLowerCase()}', icon: p.icon);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _priority = before);
+        toast(context, '$e', icon: Icons.error_outline_rounded);
+      }
+    }
+  }
   List<CommitmentEvent> _events = [];
   final _comment = TextEditingController();
   bool _busy = false;
@@ -93,9 +112,28 @@ class _CommitmentDetailScreenState extends State<CommitmentDetailScreen> {
       body: ListView(padding: const EdgeInsets.fromLTRB(20, 4, 20, 24), children: [
         Wrap(spacing: 8, children: [
           Pill(s.label, color: s.color, icon: s.icon),
-          if (c.priority == 'high') const Pill('High priority', color: Color(0xFFFB7185)),
+          Pill('${_priority.label} priority', color: _priority.color, icon: _priority.icon),
           if (c.byClient) const Pill('Client’s commitment', color: AppColors.info),
         ]),
+        const SizedBox(height: 10),
+        if (!c.byClient && c.isLive)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                const Text('Remind me', style: TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 8),
+                SegmentedButton<PriorityLevel>(
+                  segments: [for (final p in PriorityLevel.values) ButtonSegment(value: p, label: Text(p.label), icon: Icon(p.icon, size: 18))],
+                  selected: {_priority},
+                  showSelectedIcon: false,
+                  onSelectionChanged: (s) => _setPriority(s.first),
+                ),
+                const SizedBox(height: 6),
+                Text(_priority.how, style: TextStyle(color: _priority.color, fontSize: 12.5, fontWeight: FontWeight.w600)),
+              ]),
+            ),
+          ),
         const SizedBox(height: 14),
         Text(c.title, style: t.headlineSmall),
         const SizedBox(height: 8),

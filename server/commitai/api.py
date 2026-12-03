@@ -1527,6 +1527,8 @@ class CommitmentPatch(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     due_at: str | None = None
     note: str | None = Field(default=None, max_length=2000)
+    # How hard the app reminds: low = quiet notification, medium = alarm beep, high = rings like a call.
+    priority: Literal["low", "medium", "high"] | None = None
 
 
 @app.patch("/v1/commitments/{cid}")
@@ -1541,6 +1543,8 @@ async def update_commitment(cid: str, body: CommitmentPatch, user_id: str = Curr
         await _event(cid, user_id, "status_changed", {"from": row["status"], "to": body.status, "note": body.note})
     if body.due_at and body.due_at != row.get("due_at"):
         await _event(cid, user_id, "due_changed", {"from": row.get("due_at"), "to": body.due_at})
+    if body.priority and body.priority != row.get("priority"):
+        await _event(cid, user_id, "priority_changed", {"from": row.get("priority"), "to": body.priority})
     if patch:
         row = (await db.update("commitments", patch, id=cid))[0]
     return row
