@@ -257,3 +257,28 @@ def test_change_commitment_priority(c):
     cid = mine[0]["id"]
     assert c.patch(f"/v1/commitments/{cid}", headers=H(TUNDE), json={"priority": "high"}).json()["priority"] == "high"
     assert c.patch(f"/v1/commitments/{cid}", headers=H(TUNDE), json={"priority": "urgent"}).status_code == 422
+
+
+def test_meeting_rings_everyone_and_people_come_and_go_independently(c):
+    from commitai.seed import KEMI
+    for u in (TUNDE, CHIDI, KEMI):
+        c.post("/v1/presence", headers=H(u), json={"mode": "personal"})
+    r = c.post("/v1/meetings", headers=H(TUNDE), json={"user_ids": [CHIDI, KEMI], "video": True})
+    assert r.status_code == 200, r.text
+    host = r.json()["call"]["id"]
+    assert {i["decision"] for i in r.json()["invited"]} == {"ring"}
+    chidi = c.get("/v1/calls/incoming", headers=H(CHIDI)).json()[0]
+    kemi = c.get("/v1/calls/incoming", headers=H(KEMI)).json()[0]
+    assert chidi["group"] and chidi["video"] and kemi["group"]
+    # Chidi answers: Kemi keeps ringing (in a 1:1 call the other legs would flip to active).
+    assert c.post(f"/v1/calls/{chidi['call_id']}/accept", headers=H(CHIDI)).status_code == 200
+    assert c.get("/v1/calls/incoming", headers=H(KEMI)).json(), "Kemi should still be ringing"
+    assert c.get(f"/v1/calls/{host}", headers=H(TUNDE)).json()["call"]["status"] == "active"
+    # Kemi declines: the meeting goes on.
+    c.post(f"/v1/calls/{kemi['call_id']}/decline", headers=H(KEMI))
+    assert c.get(f"/v1/calls/{chidi['call_id']}", headers=H(CHIDI)).json()["call"]["status"] == "active"
+    # Chidi leaves: the host is still in.
+    c.post(f"/v1/calls/{chidi['call_id']}/end", headers=H(CHIDI))
+    assert c.get(f"/v1/calls/{host}", headers=H(TUNDE)).json()["call"]["status"] == "active"
+    c.post(f"/v1/calls/{host}/end", headers=H(TUNDE))
+    assert c.post("/v1/meetings", headers=H(TUNDE), json={"user_ids": [TUNDE]}).status_code == 422

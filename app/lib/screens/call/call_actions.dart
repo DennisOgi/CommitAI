@@ -4,6 +4,16 @@ import '../../core/theme.dart';
 import '../../state/app_state.dart';
 import 'in_call_screen.dart';
 
+/// Start a meeting (conference call) and open the call screen.
+Future<void> placeMeeting(BuildContext context, {required String title, required List<String> userIds, bool video = false}) async {
+  final app = AppScope.read(context);
+  final calls = app.calls!;
+  if (calls.busy) return;
+  final nav = Navigator.of(context);
+  nav.push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => const InCallScreen()));
+  await calls.startMeeting(title: title, userIds: userIds, video: video);
+}
+
 /// "Calls to regular phone numbers are coming soon."
 Future<void> showPhoneCallsComingSoon(BuildContext context, {String? name}) => showDialog<void>(
       context: context,

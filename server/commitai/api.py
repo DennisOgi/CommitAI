@@ -1099,7 +1099,53 @@ async def incoming_calls(user_id: str = CurrentUser):
             # "Ringing…" instead of "Calling…".
             await db.update("calls", {"delivered_at": now_iso()}, id=r["id"])
     return [{"call_id": r["id"], "caller_name": r.get("counterpart_name") or "Caller", "mode": r["mode"],
-             "recorded": is_recorded(r), "room_url": r.get("daily_room_url"), "video": bool(r.get("video"))} for r in rows]
+             "recorded": is_recorded(r), "room_url": r.get("daily_room_url"), "video": bool(r.get("video")),
+             "group": bool(r.get("group_call"))} for r in rows]
+
+
+class MeetingBody(BaseModel):
+    user_ids: list[str] = Field(min_length=1, max_length=5)   # up to 6 people with the host
+    video: bool = False
+    title: str | None = Field(default=None, max_length=80)
+
+
+@app.post("/v1/meetings")
+async def start_meeting(body: MeetingBody, user_id: str = CurrentUser):
+    """A conference call: the host and up to 5 people on Commit Call, voice or video.
+    Everyone is rung at once; anyone can leave without ending it for the others.
+    Meetings aren't recorded (no commitment extraction yet)."""
+    invitees = list(dict.fromkeys(u for u in body.user_ids if u != user_id))
+    if not invitees:
+        raise HTTPException(422, "Add at least one other person.")
+    profiles = {p["id"]: p for p in await db.select("profiles", in_={"id": invitees})}
+    missing = [u for u in invitees if u not in profiles]
+    if missing:
+        raise HTTPException(404, "Someone you added isn't on Commit Call any more.")
+    presence = await presence_of(user_id)
+    member = await active_membership(user_id)
+    host = await name_of(user_id)
+    names = [profiles[u].get("full_name") or "Commit Call user" for u in invitees]
+    label = body.title or ("Meeting with " + ", ".join(n.split(" ")[0] for n in names))
+    room = await daily.create_room(record=False)
+    host_call = (await db.insert("calls", {
+        "mode": presence["mode"], "org_id": None, "membership_id": None, "channel": "app",
+        "daily_room": room.name, "daily_room_url": room.url, "started_at": now_iso(),
+        "processing": "not_applicable", "user_id": user_id, "direction": "outbound",
+        "counterpart_name": label[:120], "video": body.video, "group_call": True,
+    }))[0]
+    invited = []
+    for uid, name in zip(invitees, names):
+        decision, leg = await _ring_app_user(uid, host_call, f"{host} · meeting", user_id, member, room.url)
+        if leg:
+            # Meetings aren't recorded: whatever the routing chose, this leg is an ordinary call.
+            await db.update("calls", {"group_call": True, "processing": "not_applicable", "video": body.video,
+                                      "counterpart_name": f"{host} · meeting"}, id=leg["id"])
+        invited.append({"user_id": uid, "name": name, "decision": decision.value})
+    if not any(i["decision"] == "ring" for i in invited):
+        await db.update("calls", {"status": "missed", "ended_at": now_iso()}, id=host_call["id"])
+        raise HTTPException(409, "No one you invited can take a call right now.")
+    return {"call": host_call, "room_url": room.url, "recorded": False, "disclosure": None, "decision": "ring",
+            "token": await daily.token(room.name, user_id=user_id, user_name=host), "invited": invited}
 
 
 @app.post("/v1/calls/{call_id}/accept")
@@ -1111,7 +1157,12 @@ async def accept_call(call_id: str, user_id: str = CurrentUser):
         raise HTTPException(409, f"call is {call['status']}")
     now = now_iso()
     for c in await db.select("calls", daily_room=call["daily_room"]):
-        if c["status"] == "ringing" or c["id"] == call_id:
+        mine = c["id"] == call_id
+        if call.get("group_call"):
+            # Meeting: I join; the host's leg goes live with the first person in; others still ring.
+            if mine or (c["direction"] == "outbound" and c["status"] == "ringing"):
+                await db.update("calls", {"status": "active", "answered_at": c.get("answered_at") or now}, id=c["id"])
+        elif c["status"] == "ringing" or mine:
             await db.update("calls", {"status": "active", "answered_at": now}, id=c["id"])
     org = await db.get("organizations", id=call["org_id"]) if call["mode"] == "corporate" and call.get("org_id") else None
     recorded = is_recorded(call)
@@ -1126,7 +1177,8 @@ async def decline_call(call_id: str, user_id: str = CurrentUser):
     call = await db.get("calls", id=call_id)
     if not call or call["user_id"] != user_id:
         raise HTTPException(404, "call not found")
-    for c in await db.select("calls", daily_room=call["daily_room"]):
+    legs = [call] if call.get("group_call") else await db.select("calls", daily_room=call["daily_room"])
+    for c in legs:
         await db.update("calls", {"status": "rejected", "ended_at": now_iso(), "processing": "not_applicable"}, id=c["id"])
     return {"ok": True}
 
@@ -1136,7 +1188,8 @@ async def end_call(call_id: str, user_id: str = CurrentUser):
     call = await db.get("calls", id=call_id)
     if not call or call["user_id"] != user_id:
         raise HTTPException(404, "call not found")
-    for c in await db.select("calls", daily_room=call["daily_room"]):
+    legs = [call] if call.get("group_call") else await db.select("calls", daily_room=call["daily_room"])
+    for c in legs:
         if c["status"] in ("ringing", "active"):
             patch = {"status": "completed" if c.get("answered_at") else "missed", "ended_at": now_iso()}
             if not c.get("answered_at"):

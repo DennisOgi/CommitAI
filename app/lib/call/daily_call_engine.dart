@@ -22,6 +22,17 @@ class DailyCallEngine implements CallEngine {
   final _remoteVideo = VideoViewController();
   bool _remoteVideoOn = false;
   bool _front = true;
+  final Map<String, VideoViewController> _peerVideo = {};
+  List<CallPeer> _peers = const [];
+
+  @override
+  List<CallPeer> get peers => _peers;
+
+  @override
+  Widget peerView(String id) {
+    final c = _peerVideo[id];
+    return c == null ? const SizedBox.expand() : VideoView(controller: c, fit: VideoViewFit.cover);
+  }
 
   @override
   bool get remoteVideoOn => _remoteVideoOn;
@@ -37,13 +48,28 @@ class DailyCallEngine implements CallEngine {
     try {
       final me = client.participants.local;
       await _localVideo.setTrack(me.isCameraMuted ? null : me.media?.camera.track);
-      final other = client.participants.remote.values.where((p) => p.info.userId != botUserId).firstOrNull;
+      final humans = client.participants.remote.values.where((p) => p.info.userId != botUserId).toList();
+      final other = humans.firstOrNull;
       final on = other != null && !other.isCameraMuted && other.media?.camera.track != null;
       await _remoteVideo.setTrack(on ? other.media!.camera.track : null);
-      if (on != _remoteVideoOn) {
-        _remoteVideoOn = on;
-        _events.add(VideoChanged());
+      // Everyone (meetings): one video view per person.
+      final peers = <CallPeer>[];
+      for (final h in humans) {
+        final id = h.id.toString();
+        final vid = !h.isCameraMuted && h.media?.camera.track != null;
+        final ctl = _peerVideo.putIfAbsent(id, VideoViewController.new);
+        await ctl.setTrack(vid ? h.media!.camera.track : null);
+        peers.add(CallPeer(id, h.info.username ?? 'Guest', videoOn: vid, muted: h.isMicrophoneMuted));
       }
+      for (final gone in _peerVideo.keys.where((k) => !peers.any((p) => p.id == k)).toList()) {
+        _peerVideo.remove(gone)?.dispose();
+      }
+      final changed = on != _remoteVideoOn || peers.length != _peers.length ||
+          [for (var i = 0; i < peers.length; i++) peers[i].videoOn != _peers[i].videoOn || peers[i].id != _peers[i].id || peers[i].muted != _peers[i].muted]
+              .any((x) => x);
+      _remoteVideoOn = on;
+      _peers = peers;
+      if (changed) _events.add(VideoChanged());
     } catch (_) {
       // A track that just went away; the next update fixes it.
     }
@@ -125,6 +151,7 @@ class DailyCallEngine implements CallEngine {
         _events.add(RemoteJoined(p.info.username ?? 'Caller'));
       },
       participantLeft: (p) {
+        _syncVideo();
         if (_humans.remove(p.id.toString()) && _humans.isEmpty) _events.add(RemoteLeft());
       },
       appMessageReceived: (data, from) {
@@ -179,6 +206,10 @@ class DailyCallEngine implements CallEngine {
   void dispose() {
     _localVideo.dispose();
     _remoteVideo.dispose();
+    for (final c in _peerVideo.values) {
+      c.dispose();
+    }
+    _peerVideo.clear();
     _sub?.cancel();
     _client?.dispose();
     _client = null;

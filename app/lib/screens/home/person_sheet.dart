@@ -68,7 +68,6 @@ class _PersonSheet extends StatelessWidget {
   Future<void> _callOptions(BuildContext context) {
     final app = AppScope.read(context);
     final onApp = userId != null;
-    final pstnReady = app.pstnCalls && phone != null;
     final root = Navigator.of(context);
     void go(VoidCallback f) {
       Navigator.pop(context); // the options
@@ -76,7 +75,7 @@ class _PersonSheet extends StatelessWidget {
       f();
     }
 
-    Widget option(IconData icon, String title, String subtitle, VoidCallback? onTap, {bool soon = false}) => ListTile(
+    Widget option(IconData icon, String title, String subtitle, VoidCallback? onTap) => ListTile(
           enabled: onTap != null,
           leading: CircleAvatar(
             backgroundColor: (onTap == null ? AppColors.textFaint : app.palette.accent).withValues(alpha: .14),
@@ -84,7 +83,6 @@ class _PersonSheet extends StatelessWidget {
           ),
           title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
           subtitle: Text(subtitle),
-          trailing: soon ? const Pill('Soon', color: AppColors.textDim, dense: true) : null,
           onTap: onTap,
         );
 
@@ -102,12 +100,6 @@ class _PersonSheet extends StatelessWidget {
                 onApp ? () => go(() => placeCall(context, name: name, calleeUserId: userId, contactId: contactId, isClient: isClient)) : null),
             option(Icons.videocam_rounded, 'Video call', onApp ? 'Face to face \u00b7 free' : 'Not on Commit Call yet',
                 onApp ? () => go(() => placeCall(context, name: name, calleeUserId: userId, contactId: contactId, isClient: isClient, video: true)) : null),
-            option(Icons.phone_android_rounded, 'Mobile (GSM)', phone == null ? 'No number saved' : prettyPhone(phone),
-                pstnReady ? () => go(() => placeCall(context, name: name, pstn: true, phone: phone, contactId: contactId, isClient: isClient)) : null,
-                soon: !app.pstnCalls),
-            option(Icons.phone_rounded, 'Landline', phone == null ? 'No number saved' : prettyPhone(phone),
-                pstnReady ? () => go(() => placeCall(context, name: name, pstn: true, phone: phone, contactId: contactId, isClient: isClient)) : null,
-                soon: !app.pstnCalls),
           ]),
         ),
       ),
@@ -182,7 +174,7 @@ class _PersonSheet extends StatelessWidget {
             child: Center(child: Pill('On Commit Call', color: app.palette.accent, dense: true, icon: Icons.verified_rounded)),
           ),
         const SizedBox(height: 18),
-        // Two actions: Call (choose how) and Message (Commit Call chat).
+        // Calls (voice / video), then Messages, then Meetings.
         Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
           _Action(Icons.call_rounded, 'Call', () => _callOptions(context)),
           _Action(Icons.chat_bubble_rounded, 'Message', () {
@@ -192,6 +184,14 @@ class _PersonSheet extends StatelessWidget {
             } else {
               _inviteOptions(context, digits);
             }
+          }),
+          _Action(Icons.groups_rounded, 'Meeting', () {
+            if (userId == null) {
+              _inviteOptions(context, digits);
+              return;
+            }
+            close();
+            showMeetingSheet(context, firstUserId: userId!, firstName: name);
           }),
         ]),
         const SizedBox(height: 22),
@@ -269,6 +269,137 @@ class _PersonSheet extends StatelessWidget {
       ]),
     );
   }
+}
+
+/// Start a meeting: [firstUserId] plus anyone else on Commit Call (up to 5), voice or video.
+Future<void> showMeetingSheet(BuildContext context, {required String firstUserId, required String firstName}) =>
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _MeetingSheet(firstUserId: firstUserId, firstName: firstName),
+    );
+
+class _MeetingSheet extends StatefulWidget {
+  const _MeetingSheet({required this.firstUserId, required this.firstName});
+  final String firstUserId;
+  final String firstName;
+
+  @override
+  State<_MeetingSheet> createState() => _MeetingSheetState();
+}
+
+class _MeetingSheetState extends State<_MeetingSheet> {
+  static const _max = 5;
+  late final Map<String, String> _picked = {widget.firstUserId: widget.firstName};
+  late final Future<List<Contact>> _contacts = AppScope.read(context).backend!.contacts();
+  List<PlatformUser> _found = [];
+  String _q = '';
+  bool _video = false;
+
+  Future<void> _search(String v) async {
+    setState(() => _q = v);
+    if (v.trim().length < 2) {
+      setState(() => _found = []);
+      return;
+    }
+    try {
+      final r = await AppScope.read(context).backend!.searchUsers(v.trim());
+      if (mounted && _q == v) setState(() => _found = r);
+    } catch (_) {}
+  }
+
+  void _toggle(String id, String name) {
+    setState(() {
+      if (_picked.containsKey(id)) {
+        _picked.remove(id);
+      } else if (_picked.length < _max) {
+        _picked[id] = name;
+      } else {
+        toast(context, 'A meeting can have up to $_max people besides you.', icon: Icons.info_outline_rounded);
+      }
+    });
+  }
+
+  Widget _row(String id, String name, String subtitle) => CheckboxListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+        value: _picked.containsKey(id),
+        onChanged: (_) => _toggle(id, name),
+        secondary: Avatar(name: name),
+        title: Text(name, style: const TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text(subtitle),
+      );
+
+  @override
+  Widget build(BuildContext context) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: .85,
+        maxChildSize: .95,
+        builder: (context, scroll) => Column(children: [
+          Expanded(
+            child: FutureBuilder<List<Contact>>(
+              future: _contacts,
+              builder: (context, snap) {
+                final q = _q.trim().toLowerCase();
+                final onApp = (snap.data ?? const <Contact>[])
+                    .where((c) => c.onApp && c.appUserId != widget.firstUserId && (q.isEmpty || c.name.toLowerCase().contains(q)))
+                    .toList();
+                final known = {widget.firstUserId, for (final c in onApp) c.appUserId};
+                final others = _found.where((u) => !known.contains(u.userId)).toList();
+                return ListView(controller: scroll, padding: const EdgeInsets.fromLTRB(16, 0, 16, 12), children: [
+                  Text('New meeting', style: AppType.display(22, weight: FontWeight.w600)),
+                  const SizedBox(height: 4),
+                  Text('${_picked.length} of $_max invited · free on Commit Call', style: const TextStyle(color: AppColors.textDim)),
+                  const SizedBox(height: 12),
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('Voice'), icon: Icon(Icons.call_rounded, size: 18)),
+                      ButtonSegment(value: true, label: Text('Video'), icon: Icon(Icons.videocam_rounded, size: 18)),
+                    ],
+                    selected: {_video},
+                    showSelectedIcon: false,
+                    onSelectionChanged: (v) => setState(() => _video = v.first),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    onChanged: _search,
+                    decoration: const InputDecoration(hintText: 'Add people: name, number or email', prefixIcon: Icon(Icons.person_search_rounded)),
+                  ),
+                  const SizedBox(height: 6),
+                  _row(widget.firstUserId, widget.firstName, 'Invited'),
+                  if (!snap.hasData) const Padding(padding: EdgeInsets.all(20), child: Center(child: CircularProgressIndicator())),
+                  for (final c in onApp) _row(c.appUserId!, c.name, 'Contact'),
+                  for (final u in others) _row(u.userId, u.fullName, u.emailHint ?? 'On Commit Call'),
+                  for (final e in _picked.entries.where((e) => e.key != widget.firstUserId && !onApp.any((c) => c.appUserId == e.key) && !others.any((u) => u.userId == e.key)))
+                    _row(e.key, e.value, 'Invited'),
+                ]);
+              },
+            ),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+              child: SizedBox(
+                width: double.infinity,
+                height: 52,
+                child: FilledButton.icon(
+                  onPressed: _picked.isEmpty
+                      ? null
+                      : () {
+                          final names = _picked.values.map((n) => n.split(' ').first).toList();
+                          final title = names.length == 1 ? 'Meeting with ${names.first}' : 'Meeting with ${names.take(3).join(', ')}${names.length > 3 ? ' +${names.length - 3}' : ''}';
+                          Navigator.pop(context);
+                          placeMeeting(context, title: title, userIds: _picked.keys.toList(), video: _video);
+                        },
+                  icon: Icon(_video ? Icons.videocam_rounded : Icons.groups_rounded),
+                  label: Text('Start ${_video ? 'video ' : ''}meeting'),
+                ),
+              ),
+            ),
+          ),
+        ]),
+      );
 }
 
 class _Action extends StatelessWidget {

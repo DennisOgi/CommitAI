@@ -41,6 +41,9 @@ class CallController extends ChangeNotifier {
   /// Outgoing call: the other phone is actually ringing (until then the screen says "Calling…").
   bool peerRinging = false;
 
+  /// A meeting (conference call) rather than a one-to-one call.
+  bool meeting = false;
+
   /// Video call: cameras on; [cameraOn] is mine.
   bool video = false;
   bool cameraOn = false;
@@ -141,6 +144,7 @@ class CallController extends ChangeNotifier {
     final withCamera = incoming.video && await _cameraOk(quiet: true);
     _reset();
     outbound = false;
+    meeting = incoming.group;
     video = incoming.video;
     cameraOn = withCamera;
     speaker = incoming.video;
@@ -160,6 +164,37 @@ class CallController extends ChangeNotifier {
       unawaited(backend.reportProblem('accept', error!, callId: incoming.callId));
       await hangUp();
       if (call == null) unawaited(backend.endCall(incoming.callId).catchError((_) {}));
+    }
+  }
+
+  /// Start a meeting with up to 5 people on Commit Call.
+  Future<String?> startMeeting({required String title, required List<String> userIds, bool video = false}) async {
+    if (busy || !await _micOk()) return error;
+    if (video && !await _cameraOk()) return error;
+    _reset();
+    outbound = true;
+    meeting = true;
+    this.video = video;
+    cameraOn = video;
+    speaker = true; // a meeting is a speakerphone affair
+    peerName = title;
+    peerDetail = '${userIds.length} invited';
+    phase = CallPhase.connecting;
+    notifyListeners();
+    try {
+      final start = await backend.startMeeting(userIds, video: video);
+      call = start.call;
+      recorded = false;
+      phase = CallPhase.ringing;
+      notifyListeners();
+      await _join(start.roomUrl, start.token, scripted: false);
+      _watchCall();
+      return null;
+    } catch (e) {
+      error = e.toString();
+      unawaited(backend.reportProblem('meeting', error!, callId: call?.id));
+      await hangUp();
+      return error;
     }
   }
 
@@ -350,6 +385,7 @@ class CallController extends ChangeNotifier {
   }
 
   void _reset() {
+    meeting = false;
     video = false;
     cameraOn = false;
     peerRinging = false;

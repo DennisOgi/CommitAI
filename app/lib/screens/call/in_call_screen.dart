@@ -75,7 +75,8 @@ class _InCallScreenState extends State<InCallScreen> with SingleTickerProviderSt
         builder: (context, _) {
           final active = calls.phase == CallPhase.active;
           final engine = calls.engine;
-          final theirVideo = calls.video && engine != null && engine.remoteVideoOn;
+          final inMeeting = calls.meeting && engine != null && engine.peers.isNotEmpty;
+          final theirVideo = !calls.meeting && calls.video && engine != null && engine.remoteVideoOn;
           final myVideo = calls.video && engine != null && calls.cameraOn;
           return Scaffold(
             body: Stack(children: [
@@ -112,7 +113,7 @@ class _InCallScreenState extends State<InCallScreen> with SingleTickerProviderSt
                                   : 'Recording · Commit Call is listening')
                           : const Pill('Personal · not recorded', color: AppColors.textDim, icon: Icons.lock_rounded),
                       const SizedBox(height: 28),
-                      if (!theirVideo) ...[
+                      if (!theirVideo && !inMeeting) ...[
                         _PulsingAvatar(
                             name: calls.peerName, animation: _pulse, pulsing: !active && calls.phase != CallPhase.ended, accent: p.accent),
                         const SizedBox(height: 18),
@@ -132,7 +133,13 @@ class _InCallScreenState extends State<InCallScreen> with SingleTickerProviderSt
                             fontFeatures: const [FontFeature.tabularFigures()],
                           )),
                       const SizedBox(height: 18),
-                      Expanded(child: calls.recorded && !theirVideo ? _LivePanel(calls: calls, accent: p.accent) : const SizedBox()),
+                      Expanded(
+                    child: inMeeting
+                        ? _MeetingGrid(calls: calls, accent: p.accent)
+                        : calls.recorded && !theirVideo
+                            ? _LivePanel(calls: calls, accent: p.accent)
+                            : const SizedBox(),
+                  ),
                       _Controls(calls: calls, accent: p.accent),
                       const SizedBox(height: 28),
                     ]),
@@ -140,7 +147,7 @@ class _InCallScreenState extends State<InCallScreen> with SingleTickerProviderSt
                 ),
               ),
               // My own picture, small, top right.
-              if (myVideo)
+              if (myVideo && !inMeeting)
                 Positioned(
                   top: MediaQuery.paddingOf(context).top + 56,
                   right: 16,
@@ -394,5 +401,56 @@ class _RoundButton extends StatelessWidget {
           const SizedBox(height: 8),
           Text(label, style: const TextStyle(fontSize: 12, color: AppColors.textDim)),
         ]),
+      );
+}
+
+
+/// Everyone in a meeting: a tile each (their video, or their initials), me included.
+class _MeetingGrid extends StatelessWidget {
+  const _MeetingGrid({required this.calls, required this.accent});
+  final CallController calls;
+  final Color accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final engine = calls.engine!;
+    final peers = engine.peers;
+    final tiles = <Widget>[
+      for (final p in peers) _tile(p.name, p.videoOn ? engine.peerView(p.id) : null, muted: p.muted),
+      _tile('You', calls.cameraOn ? engine.videoView(local: true) : null, muted: calls.muted),
+    ];
+    final cols = tiles.length <= 2 ? 1 : 2;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: GridView.count(
+        crossAxisCount: cols,
+        mainAxisSpacing: 10,
+        crossAxisSpacing: 10,
+        childAspectRatio: cols == 1 ? 16 / 10 : 3 / 4,
+        children: tiles,
+      ),
+    );
+  }
+
+  Widget _tile(String name, Widget? video, {bool muted = false}) => ClipRRect(
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          color: AppColors.surfaceHigh,
+          child: Stack(fit: StackFit.expand, children: [
+            if (video != null) video else Center(child: Avatar(name: name, size: 64)),
+            Positioned(
+              left: 10,
+              bottom: 10,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(color: Colors.black.withValues(alpha: .45), borderRadius: BorderRadius.circular(99)),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  if (muted) const Padding(padding: EdgeInsets.only(right: 4), child: Icon(Icons.mic_off_rounded, size: 14, color: Colors.white)),
+                  Text(name.split(' ').first, style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                ]),
+              ),
+            ),
+          ]),
+        ),
       );
 }

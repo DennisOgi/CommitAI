@@ -208,6 +208,10 @@ class ApiBackend extends Backend {
       _req('POST', '/v1/corporate/pin', body: {'current_pin': currentPin, 'new_pin': newPin});
 
   @override
+  Future<CallStart> startMeeting(List<String> userIds, {bool video = false}) async =>
+      CallStart.fromJson(await _req('POST', '/v1/meetings', body: {'user_ids': userIds, 'video': video}));
+
+  @override
   Future<void> updateCommitmentPriority(String id, String priority) =>
       _req('PATCH', '/v1/commitments/$id', body: {'priority': priority});
 
@@ -310,6 +314,7 @@ class ApiBackend extends Backend {
             callerName: (j['caller_name'] as String?) ?? 'Caller',
             recorded: j['recorded'] == true,
             video: j['video'] == true,
+            group: j['group'] == true,
             mode: j['mode'] == 'corporate' ? AppMode.corporate : AppMode.personal,
             roomUrl: j['room_url'] as String?,
           )

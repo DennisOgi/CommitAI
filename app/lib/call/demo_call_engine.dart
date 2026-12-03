@@ -34,6 +34,12 @@ class DemoCallEngine implements CallEngine {
   bool get remoteVideoOn => false;
 
   @override
+  List<CallPeer> get peers => const [];
+
+  @override
+  Widget peerView(String id) => const SizedBox.expand();
+
+  @override
   Widget videoView({required bool local}) => const SizedBox.expand();
 
   @override

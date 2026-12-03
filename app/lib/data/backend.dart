@@ -4,7 +4,18 @@ import '../models/models.dart';
 
 /// An incoming call surfaced to the UI (from FCM push, or the demo simulator).
 class IncomingCall {
-  IncomingCall({required this.callId, required this.callerName, required this.recorded, required this.mode, this.roomUrl, this.video = false});
+  IncomingCall({
+    required this.callId,
+    required this.callerName,
+    required this.recorded,
+    required this.mode,
+    this.roomUrl,
+    this.video = false,
+    this.group = false,
+  });
+
+  /// An invitation to a meeting (conference call).
+  final bool group;
   final String callId;
 
   /// A video call (camera on).
@@ -64,6 +75,10 @@ abstract class Backend {
 
   /// The employee flagged a moment of a live work call as a commitment.
   Future<void> flagMoment(String callId, int offsetMs) async {}
+
+  /// Start a meeting with up to 5 people on Commit Call (voice or video).
+  Future<CallStart> startMeeting(List<String> userIds, {bool video = false}) async =>
+      throw UnsupportedError('Meetings need a Commit Call account.');
 
   /// How hard the app reminds about a commitment: "low" | "medium" | "high".
   Future<void> updateCommitmentPriority(String id, String priority) async {}
