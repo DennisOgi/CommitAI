@@ -534,7 +534,10 @@ class Dashboard {
 
 /// Snapshot of who I am right now.
 class Session {
-  Session({required this.profile, required this.mode, this.membership, this.organization, this.pstnCalls = false});
+  Session({required this.profile, required this.mode, this.membership, this.organization, this.pstnCalls = false, this.inviteUrl});
+
+  /// Where people download Commit Call (added to invites), set on the server.
+  final String? inviteUrl;
   final Profile profile;
   final AppMode mode;
 

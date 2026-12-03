@@ -16,12 +16,14 @@ Future<void> openChatWith(BuildContext context, {required String userId, require
     toast(context, 'Sign in to use chat.', icon: Icons.chat_bubble_outline_rounded);
     return;
   }
+  // The app's main navigator: the sheet this was tapped in may already be closing.
+  final nav = Navigator.of(context, rootNavigator: true);
+  final messenger = ScaffoldMessenger.maybeOf(nav.context);
   try {
     final conv = await chat.conversationWith(userId);
-    if (!context.mounted) return;
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => ChatScreen(conversationId: conv, otherId: userId, otherName: name)));
+    await nav.push(MaterialPageRoute(builder: (_) => ChatScreen(conversationId: conv, otherId: userId, otherName: name)));
   } catch (e) {
-    if (context.mounted) toast(context, 'Couldn’t open the chat. Check your connection.', icon: Icons.error_outline_rounded);
+    messenger?.showSnackBar(const SnackBar(content: Text('Couldn’t open the chat. Check your connection.')));
   }
 }
 

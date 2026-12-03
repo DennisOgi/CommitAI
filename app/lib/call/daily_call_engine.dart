@@ -122,6 +122,8 @@ class DailyCallEngine implements CallEngine {
         if (_humans.add(p.id.toString())) _events.add(RemoteJoined(p.info.username ?? 'Caller'));
       }
       if (video) {
+        // Make sure the camera is really on (rooms can start with video off).
+        await client.setInputsEnabled(camera: true, microphone: true);
         await _syncVideo();
       } else {
         await _defaultAudioRoute(client); // voice: earpiece like a phone call; video stays on the speaker

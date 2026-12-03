@@ -132,7 +132,10 @@ class _CorporateLoginSheetState extends State<_CorporateLoginSheet> {
                             leading: Icon(Icons.mark_email_unread_rounded, color: p.accent),
                             title: Text('You’ve been added to ${i.organization}', style: const TextStyle(fontWeight: FontWeight.w700)),
                             subtitle: Text('${i.title ?? 'Team member'} · tap to join, no codes needed'),
-                            trailing: FilledButton(onPressed: () => _join(i), child: const Text('Join')),
+                            trailing: FilledButton(
+                                style: FilledButton.styleFrom(minimumSize: const Size(72, 40)),
+                                onPressed: () => _join(i),
+                                child: const Text('Join')),
                             onTap: () => _join(i),
                           ),
                         ),

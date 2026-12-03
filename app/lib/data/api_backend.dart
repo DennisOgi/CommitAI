@@ -82,6 +82,7 @@ class ApiBackend extends Backend {
         membership: j['membership'] == null ? null : Membership.fromJson(j['membership']),
         organization: j['organization'] == null ? null : Organization.fromJson(j['organization']),
         pstnCalls: (j['features'] as Map?)?['pstn_calls'] == true,
+        inviteUrl: (j['features'] as Map?)?['invite_url'] as String?,
       );
 
   @override

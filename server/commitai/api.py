@@ -231,7 +231,7 @@ async def me(user_id: str = CurrentUser):
     org = await org_of(membership)
     return {
         "profile": profile,
-        "features": {"pstn_calls": settings.pstn_enabled},
+        "features": {"pstn_calls": settings.pstn_enabled, "invite_url": settings.invite_url or None},
         "mode": presence["mode"],
         "membership": _public_member(membership) if membership else None,
         "organization": org,
@@ -956,7 +956,8 @@ async def start_call(body: OutboundCall, user_id: str = CurrentUser):
 
     # App calls: the callee may record even if the caller doesn't, so allow recording in the room
     # (the bot only starts a recording when someone on the call records).
-    room = await daily.create_room(dialout=body.channel == "pstn", record=record or body.channel == "app")
+    room = await daily.create_room(dialout=body.channel == "pstn", record=record or body.channel == "app",
+                                   video=body.video and body.channel == "app")
     base = {
         "mode": caller_mode.value, "org_id": org["id"] if corp_record else None,
         "membership_id": member["id"] if corp_record else None, "channel": channel,
@@ -1126,7 +1127,7 @@ async def start_meeting(body: MeetingBody, user_id: str = CurrentUser):
     host = await name_of(user_id)
     names = [profiles[u].get("full_name") or "Commit Call user" for u in invitees]
     label = body.title or ("Meeting with " + ", ".join(n.split(" ")[0] for n in names))
-    room = await daily.create_room(record=False)
+    room = await daily.create_room(record=False, video=body.video)
     host_call = (await db.insert("calls", {
         "mode": presence["mode"], "org_id": None, "membership_id": None, "channel": "app",
         "daily_room": room.name, "daily_room_url": room.url, "started_at": now_iso(),
@@ -1463,7 +1464,7 @@ async def process_transcript(call_id: str, segments: list[Segment], voicemail: b
                                employee_name=await name_of(call["user_id"]),
                                client_name=call.get("counterpart_name") or "the client",
                                flags=[int(f) for f in (call.get("flags") or [])],
-                               voicemail=voicemail)
+                               voicemail=voicemail, personal=call.get("mode") == "personal")
     except Exception:
         await db.update("calls", {"processing": "failed"}, id=call_id)
         raise

@@ -12,6 +12,7 @@ import '../../state/app_state.dart';
 import '../../widgets/common.dart';
 import '../../widgets/loader.dart';
 import '../../widgets/phone_sheet.dart';
+import 'invite.dart';
 import 'person_sheet.dart';
 import '../call/call_actions.dart';
 
@@ -346,6 +347,12 @@ class _ContactsScreenState extends State<ContactsScreen> {
                             style: AppType.display(28, weight: FontWeight.w600),
                           ),
                         ),
+                        if (!app.isDemo)
+                          IconButton(
+                            tooltip: 'Invite friends',
+                            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const InviteScreen())),
+                            icon: const Icon(Icons.group_add_rounded),
+                          ),
                         IconButton.filledTonal(
                           tooltip: app.corporate ? 'Add a client' : 'Add a contact',
                           onPressed: _add,

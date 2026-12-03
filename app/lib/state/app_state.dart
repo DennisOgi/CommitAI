@@ -138,7 +138,13 @@ class AppState extends ChangeNotifier {
         final persona = _prefs!.getString('demo_persona');
         if (persona != null) return await startDemo(persona);
       } else if (AppConfig.supabaseEnabled && sb.Supabase.instance.client.auth.currentSession != null) {
-        return await _attach(_supabaseBackend());
+        try {
+          return await _attach(_supabaseBackend());
+        } on ApiException catch (e) {
+          if (e.status != 401) rethrow;
+          await sb.Supabase.instance.client.auth.refreshSession();
+          return await _attach(_supabaseBackend());
+        }
       } else if (_prefs!.getString('dev_user') case final dev?) {
         return await startDev(dev);
       }
@@ -165,7 +171,20 @@ class AppState extends ChangeNotifier {
     await boot();
   }
 
-  ApiBackend _supabaseBackend() => _apiBackend(() async => sb.Supabase.instance.client.auth.currentSession?.accessToken ?? '');
+  ApiBackend _supabaseBackend() => _apiBackend(() async {
+        final auth = sb.Supabase.instance.client.auth;
+        var s = auth.currentSession;
+        // The access token lasts an hour; after a night away it has expired. Renew it before
+        // use instead of sending a stale one (which the server refuses).
+        if (s != null && (s.isExpired || (s.expiresAt != null && DateTime.fromMillisecondsSinceEpoch(s.expiresAt! * 1000).difference(DateTime.now()).inSeconds < 60))) {
+          try {
+            s = (await auth.refreshSession()).session ?? s;
+          } catch (_) {
+            // Offline: try with what we have; the server answer decides.
+          }
+        }
+        return s?.accessToken ?? '';
+      });
 
   ApiBackend _apiBackend(Future<String> Function() token) => ApiBackend(AppConfig.apiUrl, token);
 
@@ -234,7 +253,30 @@ class AppState extends ChangeNotifier {
 
   Future<void> _attach(Backend b) async {
     backend = b;
-    session = await b.me();
+    final uid = AppConfig.supabaseEnabled ? sb.Supabase.instance.client.auth.currentUser?.id : null;
+    Session? saved;
+    if (uid != null && b is! DemoBackend) {
+      b.cacheScope(uid, 'me');
+      saved = await b.cachedOnly((x) => x.me());
+    }
+    if (saved != null) {
+      session = saved;
+      // Refresh quietly; a revoked login still signs out.
+      unawaited(() async {
+        try {
+          b.cacheScope(uid!, 'me');
+          final fresh = await b.me();
+          if (backend == b) {
+            session = fresh;
+            notifyListeners();
+          }
+        } on ApiException catch (e) {
+          if (e.status == 401 && backend == b) await signOut();
+        } catch (_) {}
+      }());
+    } else {
+      session = await b.me();
+    }
     calls?.dispose();
     calls = CallController(b, session!.profile.fullName);
     chat?.dispose();

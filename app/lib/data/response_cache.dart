@@ -14,7 +14,7 @@ class ResponseCache {
   String? _scope; // "<user id>/<mode>"
   Directory? _dir;
 
-  static const _persist = ['/v1/calls', '/v1/commitments', '/v1/contacts', '/v1/dashboard', '/v1/org', '/v1/me/invites'];
+  static const _persist = ['/v1/me', '/v1/calls', '/v1/commitments', '/v1/contacts', '/v1/dashboard', '/v1/org', '/v1/me/invites'];
   static const _never = ['/v1/calls/incoming'];
 
   /// Which user and mode the cache belongs to now.

@@ -28,7 +28,7 @@ class DailyClient:
                                        headers={"Authorization": f"Bearer {api_key}"})
 
     async def create_room(self, *, dialout: bool = False, record: bool = False,
-                          sip_dialin: bool = False, ttl_s: int = 3 * 3600) -> Room:
+                          sip_dialin: bool = False, ttl_s: int = 3 * 3600, video: bool = False) -> Room:
         name = f"commit-{uuid.uuid4().hex[:12]}"
         if not self.enabled:
             return Room(name, f"https://demo.daily.co/{name}")
@@ -36,7 +36,7 @@ class DailyClient:
             "exp": int(time.time()) + ttl_s,
             "eject_at_room_exp": True,
             "max_participants": 6,
-            "start_video_off": True,          # voice-first product
+            "start_video_off": not video,     # voice calls: camera off; video calls/meetings: on
             "enable_prejoin_ui": False,
             "enable_chat": False,
             "enable_dialout": dialout,

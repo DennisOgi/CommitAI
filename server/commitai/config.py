@@ -93,6 +93,8 @@ class Settings:
     # Calls from the app to ordinary mobile / landline numbers (GSM). Off until a calling number
     # (Daily dial-out caller ID) is set up; the app shows "coming soon" meanwhile.
     pstn_enabled: bool = _bool("PSTN_ENABLED", False)
+    # Where people download Commit Call; added to invites sent by SMS / WhatsApp.
+    invite_url: str = os.getenv("INVITE_URL", "").strip()
 
     # Firebase Cloud Messaging (HTTP v1) for ringing devices.
     fcm_project_id: str = os.getenv("FCM_PROJECT_ID", "")

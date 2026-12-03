@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/format.dart';
+import '../../data/backend.dart';
 import '../../core/theme.dart';
 import '../../models/models.dart';
 import '../../state/app_state.dart';
@@ -10,6 +10,7 @@ import '../../widgets/tiles.dart';
 import '../call/call_actions.dart';
 import '../call/call_detail_screen.dart';
 import '../chat/chat_screen.dart';
+import 'invite.dart';
 import '../commitments/commitment_detail_screen.dart';
 
 /// Everything you can do with someone, from a tap on their name: call (app or phone),
@@ -26,7 +27,21 @@ Future<void> showPersonSheet(
 }) {
   // Loaded once per opening (not on every rebuild while the sheet is dragged).
   final b = AppScope.read(context).backend!;
-  Future<(List<Commitment>, List<CallRecord>)> data() async => (await b.commitments(), await b.calls());
+  // The saved copy first (instant), then the fresh one from the server.
+  Stream<(List<Commitment>, List<CallRecord>)> data() async* {
+    Future<(List<Commitment>, List<CallRecord>)> both(Backend x) async {
+      final r = await Future.wait<Object>([x.commitments(), x.calls()]);
+      return (r[0] as List<Commitment>, r[1] as List<CallRecord>);
+    }
+
+    final saved = await b.cachedOnly(both);
+    if (saved != null) yield saved;
+    try {
+      yield await both(b);
+    } catch (e) {
+      if (saved == null) rethrow; // offline but we have the saved copy: keep showing it
+    }
+  }
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -55,7 +70,7 @@ class _PersonSheet extends StatelessWidget {
     this.callHasDetail = false,
     this.isClient = false,
   });
-  final Future<(List<Commitment>, List<CallRecord>)> data;
+  final Stream<(List<Commitment>, List<CallRecord>)> data;
   final String name;
   final String? phone;
   final String? userId;
@@ -108,7 +123,7 @@ class _PersonSheet extends StatelessWidget {
 
   /// Message someone who isn't on Commit Call: invite them by SMS or WhatsApp.
   Future<void> _inviteOptions(BuildContext context, String digits) {
-    const invite = 'Let\u2019s talk on Commit Call: free calls, video and messages. Download Commit Call and sign up with your number.';
+    final invite = inviteMessage(AppScope.read(context));
     return showModalBottomSheet<void>(
       context: context,
       builder: (s) => SafeArea(
@@ -127,14 +142,27 @@ class _PersonSheet extends StatelessWidget {
               ListTile(
                 leading: const Icon(Icons.sms_rounded),
                 title: const Text('Invite by SMS'),
-                onTap: () => _open(context, Uri(scheme: 'sms', path: phone, queryParameters: {'body': invite})),
+                onTap: () => openSms([phone!], invite),
               ),
-            if (digits.isNotEmpty)
+            if (whatsappDigits(phone) != null)
               ListTile(
                 leading: const Icon(Icons.chat_rounded),
                 title: const Text('Invite on WhatsApp'),
-                onTap: () => _open(context, Uri.parse('https://wa.me/$digits?text=${Uri.encodeComponent(invite)}')),
+                onTap: () async {
+                  if (!await openWhatsApp(phone, invite) && context.mounted) {
+                    toast(context, 'WhatsApp isn\u2019t installed on this phone.', icon: Icons.error_outline_rounded);
+                  }
+                },
               ),
+            ListTile(
+              leading: const Icon(Icons.group_add_rounded),
+              title: const Text('Invite more friends'),
+              subtitle: const Text('Pick from your contacts'),
+              onTap: () {
+                Navigator.pop(s);
+                Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(builder: (_) => const InviteScreen()));
+              },
+            ),
             if (phone == null)
               const ListTile(leading: Icon(Icons.info_outline_rounded), title: Text('Add their phone number to invite them.')),
           ]),
@@ -143,10 +171,7 @@ class _PersonSheet extends StatelessWidget {
     );
   }
 
-  Future<void> _open(BuildContext context, Uri uri) async {
-    final ok = await launchUrl(uri, mode: LaunchMode.externalApplication).catchError((_) => false);
-    if (!ok && context.mounted) toast(context, 'No app on this phone can open that.', icon: Icons.error_outline_rounded);
-  }
+
 
   @override
   Widget build(BuildContext context) {
@@ -196,9 +221,9 @@ class _PersonSheet extends StatelessWidget {
         ]),
         const SizedBox(height: 22),
         SectionLabel('Commitments with $first', padding: const EdgeInsets.fromLTRB(0, 0, 0, 8)),
-        FutureBuilder<(List<Commitment>, List<CallRecord>)>(
+        StreamBuilder<(List<Commitment>, List<CallRecord>)>(
           // Commitments made on any call with this person: same account, same number, or same name.
-          future: data,
+          stream: data,
           builder: (context, snap) {
             if (snap.hasError) {
               return const Text('Couldn’t load commitments.', style: TextStyle(color: AppColors.textDim));

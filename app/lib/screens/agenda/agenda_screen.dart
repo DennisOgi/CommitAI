@@ -45,7 +45,10 @@ const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 
 /// Agenda: everything coming up in one timeline (the phone's calendar, commitment deadlines and
 /// the user's own reminders), each reminding as loudly as its priority says.
 class AgendaScreen extends StatefulWidget {
-  const AgendaScreen({super.key});
+  const AgendaScreen({super.key, this.embedded = false});
+
+  /// Inside the Commitments page: calendar appointments and my reminders only, no page chrome.
+  final bool embedded;
 
   @override
   State<AgendaScreen> createState() => _AgendaScreenState();
@@ -96,7 +99,7 @@ class _AgendaScreenState extends State<AgendaScreen> {
     return [
       for (final e in _events)
         if (!linked.contains(e.id)) _Item.event(e, _eventPriority[e.id] ?? PriorityLevel.low),
-      for (final c in _commitments) _Item.commitment(c),
+      if (!widget.embedded) for (final c in _commitments) _Item.commitment(c),
       for (final r in _mine) _Item.mine(r),
     ]..sort((a, b) => a.at.compareTo(b.at));
   }
@@ -128,6 +131,58 @@ class _AgendaScreenState extends State<AgendaScreen> {
     final overdue = all.where((i) => !i.done && i.event == null && i.at.isBefore(now)).toList();
     final today = _sameDay(_day, now);
     final dayItems = all.where((i) => _sameDay(i.at, _day) && !(today && overdue.contains(i))).toList();
+    if (widget.embedded) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 12, 4),
+          child: Row(children: [
+            const Expanded(child: SectionLabel('Calendar & reminders', padding: EdgeInsets.zero)),
+            IconButton(tooltip: 'How reminders work', onPressed: () => _priorityHelp(context), icon: const Icon(Icons.help_outline_rounded, size: 20)),
+            TextButton.icon(
+              onPressed: () async {
+                if (await _addSheet(context, _day, calendarAllowed: _calendar) == true) await _load();
+              },
+              icon: const Icon(Icons.add_alarm_rounded, size: 18),
+              label: const Text('Reminder'),
+            ),
+          ]),
+        ),
+        _DayStrip(selected: _day, items: all, onPick: (d) => setState(() => _day = d)),
+        if (!_calendar && CalendarService.supported)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Card(
+              child: ListTile(
+                leading: Icon(Icons.event_available_rounded, color: p.accent),
+                title: const Text('Connect your calendar', style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text('See your appointments here and get reminded your way.'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: _connect,
+              ),
+            ),
+          ),
+        if (_loading) const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator())),
+        if (!_loading && today && overdue.isNotEmpty) ...[
+          const SectionLabel('Overdue', padding: EdgeInsets.fromLTRB(20, 14, 20, 6)),
+          for (final i in overdue) _tile(i, overdue: true),
+        ],
+        if (!_loading) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+            child: Text(
+              today ? 'Today' : '${_days[_day.weekday - 1]} ${_day.day} ${_months[_day.month - 1]}',
+              style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.textDim),
+            ),
+          ),
+          if (dayItems.isEmpty)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 4, 20, 8),
+              child: Text('Nothing planned.', style: TextStyle(color: AppColors.textDim)),
+            ),
+          for (final i in dayItems) _tile(i),
+        ],
+      ]);
+    }
     return Scaffold(
       backgroundColor: Colors.transparent,
       floatingActionButton: FloatingActionButton.extended(

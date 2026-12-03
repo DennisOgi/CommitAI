@@ -20,9 +20,13 @@ class RecentsScreen extends StatelessWidget {
     final app = AppScope.of(context);
     return Loader<(List<CallRecord>, List<Commitment>, Set<String>)>(
       load: (b) async {
-        final calls = await b.calls();
-        final review = await b.commitments(status: 'pending_review').catchError((_) => <Commitment>[]);
-        return (calls, review, await ignoredReviews());
+        // In parallel: the list shouldn't wait for one request after another.
+        final r = await Future.wait<Object>([
+          b.calls(),
+          b.commitments(status: 'pending_review').catchError((_) => <Commitment>[]),
+          ignoredReviews(),
+        ]);
+        return (r[0] as List<CallRecord>, r[1] as List<Commitment>, r[2] as Set<String>);
       },
       builder: (context, data, reload) {
         final (calls, review, ignored) = data;
@@ -39,8 +43,8 @@ class RecentsScreen extends StatelessWidget {
               'Calls',
               trailing: IconButton.filledTonal(
                 tooltip: 'Keypad',
-                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => Scaffold(appBar: AppBar(title: const Text('Keypad')), body: const KeypadScreen()))),
+                onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => Scaffold(appBar: AppBar(title: const Text('Keypad')), body: const KeypadScreen()))),
                 icon: const Icon(Icons.dialpad_rounded),
               ),
             ),
@@ -112,39 +116,44 @@ class _ReviewCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = AppScope.of(context).palette;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 10, 10),
-      decoration: BoxDecoration(
-        color: p.accentSoft,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: p.accent.withValues(alpha: .25)),
+    return Material(
+      color: p.accentSoft,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20), side: BorderSide(color: p.accent.withValues(alpha: .25))),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onReview, // the whole card opens the review
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 10, 10),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Icon(Icons.auto_awesome_rounded, size: 18, color: p.accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '$count commitment${count == 1 ? '' : 's'} from your call with ${call.counterpartName.split(' ').first}',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                ),
+              ),
+            ]),
+            if (more > 0)
+              Padding(
+                padding: const EdgeInsets.only(left: 26, top: 2),
+                child: Text('+$more more call${more == 1 ? '' : 's'} to review',
+                    style: const TextStyle(fontSize: 12.5, color: AppColors.textDim)),
+              ),
+            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              TextButton(onPressed: onIgnore, child: const Text('Ignore')),
+              const SizedBox(width: 4),
+              FilledButton(
+                onPressed: onReview,
+                // The app's buttons are full-width by default; inside a row that hides them.
+                style: FilledButton.styleFrom(minimumSize: const Size(96, 40), visualDensity: VisualDensity.compact),
+                child: const Text('Review'),
+              ),
+            ]),
+          ]),
+        ),
       ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Icon(Icons.auto_awesome_rounded, size: 18, color: p.accent),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              '$count commitment${count == 1 ? '' : 's'} from your call with ${call.counterpartName.split(' ').first}',
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-            ),
-          ),
-        ]),
-        if (more > 0)
-          Padding(
-            padding: const EdgeInsets.only(left: 26, top: 2),
-            child: Text('+$more more call${more == 1 ? '' : 's'} to review', style: const TextStyle(fontSize: 12.5, color: AppColors.textDim)),
-          ),
-        Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-          TextButton(onPressed: onIgnore, child: const Text('Ignore')),
-          const SizedBox(width: 4),
-          FilledButton(
-            onPressed: onReview,
-            style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
-            child: const Text('Review'),
-          ),
-        ]),
-      ]),
     );
   }
 }
