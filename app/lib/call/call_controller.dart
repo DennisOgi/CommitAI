@@ -44,6 +44,12 @@ class CallController extends ChangeNotifier {
   /// A meeting (conference call) rather than a one-to-one call.
   bool meeting = false;
 
+  /// Meeting: everyone else has left (or nobody has joined back yet). The meeting waits
+  /// [aloneGrace] for someone to (re)join before it ends.
+  bool alone = false;
+  Timer? _aloneTimer;
+  static const aloneGrace = Duration(seconds: 60);
+
   /// Video call: cameras on; [cameraOn] is mine.
   bool video = false;
   bool cameraOn = false;
@@ -259,7 +265,9 @@ class CallController extends ChangeNotifier {
         if (phase == CallPhase.ended || phase == CallPhase.idle) return;
         t.cancel();
         if (phase == CallPhase.ringing || phase == CallPhase.connecting) {
-          error = status == 'rejected' ? '$peerName declined the call.' : 'No answer.';
+          error = status == 'rejected'
+              ? (meeting ? 'Nobody joined the meeting.' : '$peerName declined the call.')
+              : 'No answer.';
         }
         await hangUp(); // the other side ended it
       } catch (_) {
@@ -282,9 +290,24 @@ class CallController extends ChangeNotifier {
   void _onEngine(CallEngineEvent e) {
     switch (e) {
       case RemoteJoined():
+        _aloneTimer?.cancel();
+        if (alone) {
+          alone = false;
+          notifyListeners();
+        }
         _connected();
       case RemoteLeft():
-        hangUp();
+        if (meeting && phase == CallPhase.active) {
+          // Others may still be ringing, or come back: don't end the meeting straight away.
+          alone = true;
+          notifyListeners();
+          _aloneTimer?.cancel();
+          _aloneTimer = Timer(aloneGrace, () {
+            if (alone && busy) hangUp();
+          });
+        } else {
+          hangUp();
+        }
       case BotMessage(:final data):
         if (data['type'] == 'commitment_detected') {
           hints.insert(0, LiveHint.fromJson(data));
@@ -363,6 +386,8 @@ class CallController extends ChangeNotifier {
     phase = CallPhase.ended;
     _ticker?.cancel();
     _ringWatch?.cancel();
+    _aloneTimer?.cancel();
+    alone = false;
     notifyListeners();
     unawaited(CallService.stop());
     if (c != null) {
@@ -395,6 +420,8 @@ class CallController extends ChangeNotifier {
 
   void _reset() {
     meeting = false;
+    alone = false;
+    _aloneTimer?.cancel();
     video = false;
     cameraOn = false;
     peerRinging = false;
@@ -413,6 +440,7 @@ class CallController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _aloneTimer?.cancel();
     unawaited(CallService.stop());
     _ticker?.cancel();
     _ringWatch?.cancel();

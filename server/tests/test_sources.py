@@ -152,3 +152,61 @@ def test_someone_who_declines_a_meeting_gets_nothing_from_it(c):
     segs = {"segments": [{"speaker": "client", "speaker_name": "Tunde Bakare", "text": "I'll send the deck tomorrow.", "offset_ms": 0}]}
     assert c.post(f"/internal/calls/{kemi}/complete", headers=key, json=segs).status_code in (404, 409)
     assert c.post(f"/internal/calls/{chidi}/complete", headers=key, json=segs).status_code == 200
+
+
+def test_meeting_invites_say_meeting_and_video_from_the_start(c):
+    for u in (TUNDE, CHIDI):
+        c.post("/v1/presence", headers=H(u), json={"mode": "personal"})
+    c.post("/v1/meetings", headers=H(TUNDE), json={"user_ids": [CHIDI], "video": True})
+    leg = c.get("/v1/calls/incoming", headers=H(CHIDI)).json()[0]
+    assert leg["group"] is True and leg["video"] is True
+    from commitai.push import outbox
+    pushed = [m for m in outbox if (m.get("data") or {}).get("call_id") == leg["call_id"]]
+    for m in pushed:   # (no devices registered in tests means nothing may be pushed)
+        assert m["data"]["group"] == "true" and m["data"]["video"] == "true"
+    c.post(f"/v1/calls/{leg['call_id']}/decline", headers=H(CHIDI))
+
+
+def test_host_hears_declined_when_everyone_says_no(c):
+    for u in (TUNDE, CHIDI, KEMI):
+        c.post("/v1/presence", headers=H(u), json={"mode": "personal"})
+    host = c.post("/v1/meetings", headers=H(TUNDE), json={"user_ids": [CHIDI, KEMI]}).json()["call"]["id"]
+    legs = {u: c.get("/v1/calls/incoming", headers=H(u)).json()[0]["call_id"] for u in (CHIDI, KEMI)}
+    c.post(f"/v1/calls/{legs[CHIDI]}/decline", headers=H(CHIDI))
+    assert c.get(f"/v1/calls/{host}", headers=H(TUNDE)).json()["call"]["status"] == "ringing"   # Kemi may still answer
+    c.post(f"/v1/calls/{legs[KEMI]}/decline", headers=H(KEMI))
+    assert c.get(f"/v1/calls/{host}", headers=H(TUNDE)).json()["call"]["status"] == "rejected"
+
+
+def test_host_hanging_up_before_anyone_joins_stops_the_ringing(c):
+    for u in (TUNDE, CHIDI, KEMI):
+        c.post("/v1/presence", headers=H(u), json={"mode": "personal"})
+    host = c.post("/v1/meetings", headers=H(TUNDE), json={"user_ids": [CHIDI, KEMI]}).json()["call"]["id"]
+    legs = {u: c.get("/v1/calls/incoming", headers=H(u)).json()[0]["call_id"] for u in (CHIDI, KEMI)}
+    c.post(f"/v1/calls/{host}/end", headers=H(TUNDE))
+    for u, leg in legs.items():
+        assert c.get(f"/v1/calls/{leg}", headers=H(u)).json()["call"]["status"] == "missed"
+    assert c.get("/v1/calls/incoming", headers=H(CHIDI)).json() == []
+
+
+def test_host_leaving_a_live_meeting_does_not_end_it_for_others(c):
+    for u in (TUNDE, CHIDI, KEMI):
+        c.post("/v1/presence", headers=H(u), json={"mode": "personal"})
+    host = c.post("/v1/meetings", headers=H(TUNDE), json={"user_ids": [CHIDI, KEMI]}).json()["call"]["id"]
+    legs = {u: c.get("/v1/calls/incoming", headers=H(u)).json()[0]["call_id"] for u in (CHIDI, KEMI)}
+    c.post(f"/v1/calls/{legs[CHIDI]}/accept", headers=H(CHIDI))
+    c.post(f"/v1/calls/{host}/end", headers=H(TUNDE))
+    assert c.get(f"/v1/calls/{legs[CHIDI]}", headers=H(CHIDI)).json()["call"]["status"] == "active"
+    assert c.get(f"/v1/calls/{legs[KEMI]}", headers=H(KEMI)).json()["call"]["status"] == "ringing"   # can still join Chidi
+    c.post(f"/v1/calls/{legs[CHIDI]}/end", headers=H(CHIDI))
+    assert c.get(f"/v1/calls/{legs[KEMI]}", headers=H(KEMI)).json()["call"]["status"] == "missed"
+
+
+def test_signed_webhook_timestamps_must_be_fresh():
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    assert not api._stale_timestamp(str(int(now.timestamp())))
+    assert not api._stale_timestamp(str(int(now.timestamp() * 1000)))
+    assert not api._stale_timestamp(now.isoformat())
+    assert api._stale_timestamp(str(int((now - timedelta(hours=1)).timestamp())))
+    assert not api._stale_timestamp("not-a-time")   # unreadable: the signature check decides

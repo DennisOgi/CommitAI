@@ -32,6 +32,7 @@ def make_bot(employees):
     bot.t0, bot.answered, bot.announced, bot.finished = 0.0, True, True, False
     bot.api, bot.task = FakeApi(), FakeTask()
     bot.live = None
+    bot.alone_timer = None
     return bot
 
 
@@ -53,3 +54,24 @@ def test_people_only_get_the_meeting_lines_said_while_they_were_there():
     assert [s["text"] for s in chidi] == ["Let's start.", "I'll send the photos tonight."]   # not what came after
     assert len(sent["/internal/calls/call-tunde/complete"]["segments"]) == 3
 
+
+
+def test_a_meeting_left_with_one_person_waits_before_ending():
+    async def run():
+        bot = make_bot(["tunde", "chidi"])
+        ended = []
+
+        async def finish():
+            ended.append(True)
+        bot.finish = finish
+        bot.participants = {"p1": "tunde"}           # Chidi just left; Kemi may still join
+        await bot._finish_if_still_alone(wait_s=0.01)
+        assert ended == [True]
+
+        ended.clear()
+        bot.participants = {"p1": "tunde"}
+        waiting = asyncio.ensure_future(bot._finish_if_still_alone(wait_s=0.05))
+        bot.participants["p3"] = "kemi"               # someone joined in time
+        await waiting
+        assert ended == []
+    asyncio.run(run())

@@ -49,6 +49,8 @@ class PushService {
         recorded: d['recorded'] == 'true',
         mode: d['mode'] == 'corporate' ? AppMode.corporate : AppMode.personal,
         roomUrl: d['room_url'] as String?,
+        video: d['video'] == 'true' || d['video'] == true,
+        group: d['group'] == 'true' || d['group'] == true,
       );
 }
 
@@ -62,8 +64,11 @@ Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
     id: d['call_id'],
     nameCaller: d['caller_name'] ?? 'Caller',
     appName: 'Commit Call',
-    handle: work ? 'Work call · recorded' : 'Commit Call',
-    type: 0,
+    handle: [
+      if (d['group'] == 'true') 'Meeting',
+      if (work) 'Work call · recorded' else 'Commit Call',
+    ].join(' · '),
+    type: d['video'] == 'true' ? 1 : 0,
     duration: 45000,
     textAccept: 'Accept',
     textDecline: 'Decline',

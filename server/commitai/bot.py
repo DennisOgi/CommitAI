@@ -48,6 +48,7 @@ from . import voice
 from .extractor import HeuristicExtractor
 
 BOT_USER_ID = "commit-ai-bot"
+MEETING_ALONE_S = 60.0   # how long a meeting waits with one person in it before it ends
 VOICEMAIL_MAX_S = 90
 DIALIN_RING_S = 30          # on-duty dial-in rings this long before going to voicemail
 CONNECT_TIMEOUT_S = 90      # if the two sides never connect within this, the bot leaves
@@ -70,6 +71,7 @@ class CallBot:
         self.answered = False
         self.announced = False
         self.finished = False
+        self.alone_timer: asyncio.Task | None = None       # meeting: one person left, others may still join
         self.live = HeuristicExtractor(cfg.get("timezone", "Africa/Lagos"))
         self.api = httpx.AsyncClient(base_url=settings.public_url, timeout=30,
                                      headers={"X-Internal-Key": settings.internal_api_key})
@@ -125,6 +127,9 @@ class CallBot:
             info = participant.get("info", {})
             self.participants[participant["id"]] = info.get("userId")
             self.ever[participant["id"]] = info.get("userId")
+            if self.alone_timer and info.get("userId") != BOT_USER_ID:
+                self.alone_timer.cancel()
+                self.alone_timer = None
             if info.get("userName"):
                 self.names[participant["id"]] = info["userName"]
             # Daily (via Pipecat) transcribes only participants on an explicit allow-list;
@@ -141,9 +146,12 @@ class CallBot:
             self.participants.pop(participant["id"], None)
             humans_left = [uid for uid in self.participants.values() if uid != BOT_USER_ID]
             if self.group:
-                # A meeting carries on when one person leaves; it's over when fewer than two remain.
-                if len(humans_left) < (2 if self.answered else 1):
+                # A meeting carries on when one person leaves. When only one person is left, others
+                # may still be ringing or rejoin: wait a minute before ending it.
+                if not humans_left:
                     await self.finish()
+                elif self.answered and len(humans_left) < 2 and not self.alone_timer:
+                    self.alone_timer = asyncio.ensure_future(self._finish_if_still_alone())
                 return
             if self.answered or self.voicemail_greeting or not humans_left:
                 # A 1:1 call is over when either side hangs up; and a room nobody is in any more
@@ -278,6 +286,15 @@ class CallBot:
             asyncio.ensure_future(voice.synthesize(text))
 
     # ------------------------------------------------------------ finish --
+    async def _finish_if_still_alone(self, wait_s: float = MEETING_ALONE_S) -> None:
+        try:
+            await asyncio.sleep(wait_s)
+        except asyncio.CancelledError:
+            return
+        humans = [uid for uid in self.participants.values() if uid != BOT_USER_ID]
+        if len(humans) < 2:
+            await self.finish()
+
     async def finish(self) -> None:
         if self.finished:
             return

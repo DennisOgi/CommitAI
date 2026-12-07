@@ -135,8 +135,29 @@ login_limiter = RateLimiter(settings.login_max_attempts, settings.login_window_s
 
 
 def client_ip(request: Request) -> str:
+    # First forwarded address. A client can fake it, but every limit that uses it is also keyed by
+    # the signed-in user, so faking it only skips the per-address bucket. (The last entry would be
+    # Render's own proxy, shared by many people.)
     fwd = request.headers.get("x-forwarded-for")
     return (fwd.split(",")[0].strip() if fwd else None) or (request.client.host if request.client else "?")
+
+
+def _stale_timestamp(ts: str, max_age_s: int = 300) -> bool:
+    """True when a signed webhook's timestamp is clearly old (a replay). Accepts epoch seconds,
+    epoch milliseconds or ISO-8601; anything unreadable is left to the signature check."""
+    try:
+        n = float(ts)
+        when = datetime.fromtimestamp(n / 1000 if n > 1e11 else n, timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError):
+        try:
+            when = parse_dt(ts)
+        except ValueError:
+            return False
+    if when is None:
+        return False
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return abs((utcnow() - when).total_seconds()) > max_age_s
 
 
 # =============================================================== helpers ===
@@ -1022,7 +1043,10 @@ async def start_call(body: OutboundCall, user_id: str = CurrentUser):
     return result
 
 
-async def _ring_app_user(callee_id, caller_call, caller_name, caller_id, caller_member, room_url):
+async def _ring_app_user(callee_id, caller_call, caller_name, caller_id, caller_member, room_url,
+                         group=False, track=True, label=None):
+    """Ring one person on Commit Call. For a meeting (``group``) the leg is created as a meeting
+    leg straight away, so the push and the incoming screen already say "meeting" and video."""
     callee_presence = await presence_of(callee_id)
     callee_member = await active_membership(callee_id)
     callee_org = await org_of(callee_member)
@@ -1067,15 +1091,15 @@ async def _ring_app_user(callee_id, caller_call, caller_name, caller_id, caller_
     corp_record = routing.record and record_member is not None
     personal_record = (not corp_record and routing.decision is Decision.ring
                        and await records_personal(callee_id))
-    callee_record = corp_record or personal_record
+    callee_record = track and (corp_record or personal_record)
     callee_call = (await db.insert("calls", {
         "mode": "corporate" if corp_record else "personal",
         "org_id": record_member["org_id"] if corp_record else None,
         "membership_id": record_member["id"] if corp_record else None,
         "user_id": callee_id, "direction": "inbound", "channel": "app",
-        "counterpart_name": caller_name, "counterpart_user_id": caller_id,
+        "counterpart_name": (label or caller_name)[:120], "counterpart_user_id": caller_id,
         "daily_room": caller_call["daily_room"], "daily_room_url": room_url, "started_at": now_iso(),
-        "video": bool(caller_call.get("video")),
+        "video": bool(caller_call.get("video")), "group_call": group,
         "status": "ringing" if routing.decision is Decision.ring else routing.decision.value,
         "processing": "pending" if callee_record else "not_applicable",
     }))[0]
@@ -1083,6 +1107,7 @@ async def _ring_app_user(callee_id, caller_call, caller_name, caller_id, caller_
         await pusher.send(await device_tokens(callee_id), high_priority=True, data={
             "type": "incoming_call", "call_id": callee_call["id"], "caller_name": caller_name,
             "room_url": room_url, "mode": callee_call["mode"], "recorded": str(callee_record).lower(),
+            "video": str(bool(caller_call.get("video"))).lower(), "group": str(group).lower(),
         })
     elif routing.decision is Decision.off_duty and off_duty_org:
         log.info("off-duty corporate call to %s logged", callee_id)
@@ -1152,13 +1177,9 @@ async def start_meeting(body: MeetingBody, user_id: str = CurrentUser):
     work_audio = corp_record
     invited = []
     for uid, name in zip(invitees, names):
-        decision, leg = await _ring_app_user(uid, host_call, f"{host} · meeting", user_id, member, room.url)
+        decision, leg = await _ring_app_user(uid, host_call, f"{host} · meeting", user_id, member, room.url,
+                                             group=True, track=body.track, label=label)
         if leg:
-            patch = {"group_call": True, "video": body.video, "counterpart_name": label[:120]}
-            if not body.track:
-                patch["processing"] = "not_applicable"
-            await db.update("calls", patch, id=leg["id"])
-            leg.update(patch)
             if decision is Decision.ring and is_recorded(leg):
                 employees.append({"user_id": uid, "call_id": leg["id"]})
                 work_audio = work_audio or leg["mode"] == "corporate"
@@ -1215,10 +1236,32 @@ async def decline_call(call_id: str, user_id: str = CurrentUser):
     call = await db.get("calls", id=call_id)
     if not call or call["user_id"] != user_id:
         raise HTTPException(404, "call not found")
+    if call["status"] not in ("ringing", "active"):
+        return {"ok": True}   # already over (it timed out, or the caller hung up first)
     legs = [call] if call.get("group_call") else await db.select("calls", daily_room=call["daily_room"])
     for c in legs:
         await db.update("calls", {"status": "rejected", "ended_at": now_iso(), "processing": "not_applicable"}, id=c["id"])
+    if call.get("group_call"):
+        await _settle_meeting(call["daily_room"])
     return {"ok": True}
+
+
+async def _settle_meeting(room: str) -> None:
+    """After someone in a meeting declines or leaves:
+    * everyone invited said no, and the host is still "Calling…" → the host's call was declined;
+    * nobody is in the meeting any more and the host has gone → stop ringing the others."""
+    legs = await db.select("calls", daily_room=room)
+    host = next((c for c in legs if c["direction"] == "outbound"), None)
+    others = [c for c in legs if c["direction"] == "inbound"]
+    now = now_iso()
+    if host and host["status"] == "ringing" and not any(c["status"] in ("ringing", "active") for c in others):
+        await db.update("calls", {"status": "rejected", "ended_at": now, "processing": "not_applicable"}, id=host["id"])
+        return
+    if host and host["status"] not in ("ringing", "active") and not any(c["status"] == "active" for c in legs):
+        for c in others:
+            if c["status"] == "ringing":
+                await db.update("calls", {"status": "missed", "ended_at": now, "processing": "not_applicable"},
+                                id=c["id"])
 
 
 @app.post("/v1/calls/{call_id}/end")
@@ -1233,6 +1276,8 @@ async def end_call(call_id: str, user_id: str = CurrentUser):
             if not c.get("answered_at"):
                 patch["processing"] = "not_applicable"   # nobody talked: nothing to transcribe
             await db.update("calls", patch, id=c["id"])
+    if call.get("group_call"):
+        await _settle_meeting(call["daily_room"])
     return {"ok": True}
 
 
@@ -1273,6 +1318,8 @@ async def call_recording(call_id: str, user_id: str = CurrentUser):
     call = await db.get("calls", id=call_id)
     if not call or not is_recorded(call) or not await can_view_call(user_id, call):
         raise HTTPException(404, "call not found")
+    if call.get("mode") != "corporate":
+        raise HTTPException(404, "personal calls keep only the transcript, not the audio")
     rid = await daily.recording_for_room(call.get("daily_room")) or call.get("recording_id")
     if rid and rid != call.get("recording_id"):
         await db.update("calls", {"recording_id": rid}, id=call_id)
@@ -1530,6 +1577,8 @@ async def daily_dialin(request: Request):
         expected = base64.b64encode(hmac.new(key, f"{ts}.".encode() + raw, hashlib.sha256).digest()).decode()
         if not sig or not hmac.compare_digest(sig, expected):
             raise HTTPException(401, "bad signature")
+        if _stale_timestamp(ts):
+            raise HTTPException(401, "stale signature")
     elif settings.is_production:
         raise HTTPException(503, "dial-in webhook signing (DAILY_DIALIN_HMAC) is not configured")
     try:
@@ -1541,7 +1590,7 @@ async def daily_dialin(request: Request):
     to, frm = payload.get("To"), payload.get("From")
     call_id, call_domain = payload.get("callId"), payload.get("callDomain")
     member = await db.get("memberships", corporate_did=to)
-    if not member or not member.get("user_id"):
+    if not member or not member.get("user_id") or not member.get("active", True):
         raise HTTPException(404, "number not assigned")
     org = await db.get("organizations", id=member["org_id"])
     employee = member["user_id"]

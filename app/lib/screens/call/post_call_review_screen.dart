@@ -48,21 +48,33 @@ class _PostCallReviewScreenState extends State<PostCallReviewScreen> {
     });
   }
 
+  bool _loading = false;
+
+  /// Gave up waiting while the transcript is still being worked on: in a meeting you left early,
+  /// your commitments only come once the meeting itself ends.
+  bool _later = false;
+
   Future<void> _load() async {
+    if (_loading) return;
+    _loading = true;
     final backend = AppScope.read(context).backend!;
     try {
       final d = await backend.callDetail(widget.callId);
-      final ready = d.call.processing == 'done' || d.call.processing == 'failed' || ++_tries > 40;
+      const finished = {'done', 'failed', 'not_applicable'};
+      final ready = finished.contains(d.call.processing) || ++_tries > 40;
       if (!mounted) return;
       if (ready) {
         _poll?.cancel();
         setState(() {
+          _later = !finished.contains(d.call.processing);
           _detail = d;
           _drafts = [for (final c in d.commitments.where((c) => c.status == CommitmentStatus.pendingReview)) _Draft(c)];
         });
       }
     } catch (_) {
       // keep polling
+    } finally {
+      _loading = false;
     }
   }
 
@@ -262,9 +274,14 @@ class _PostCallReviewScreenState extends State<PostCallReviewScreen> {
       SectionLabel('You committed to', padding: const EdgeInsets.fromLTRB(4, 22, 4, 10),
           trailing: Text('${mine.where((x) => x.keep).length}/${mine.length} kept', style: Theme.of(context).textTheme.bodySmall)),
       if (mine.isEmpty)
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-          child: Text('No commitments detected on this call.', style: TextStyle(color: AppColors.textDim)),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+          child: Text(
+              _later
+                  ? 'Still finding the commitments (in a meeting, that happens once it ends). '
+                      'They will be waiting for you in Commitments under "Needs your review".'
+                  : 'No commitments detected on this call.',
+              style: const TextStyle(color: AppColors.textDim)),
         ),
       for (final x in mine) _DraftCard(draft: x, accent: p.accent, onToggle: () => setState(() => x.keep = !x.keep), onEdit: () => _edit(x), onDue: () => _pickDue(x)),
       for (final a in _added)
