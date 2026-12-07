@@ -13,6 +13,8 @@ import android.media.Ringtone
 import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -22,7 +24,9 @@ import android.view.WindowManager
  * Phone-call sounds and the incoming-call alert:
  * - incoming: the user's ringtone + vibration (respecting silent / vibrate mode) and a
  *   full-screen "Incoming call" notification that wakes the screen and shows over the lock screen;
- * - outgoing: the standard ringback tone through the earpiece while the other phone rings.
+ * - outgoing, two stages as in WhatsApp: a soft "calling" pulse from the moment the call is
+ *   placed (so the caller knows it's going through), then the standard ringback tone once the
+ *   other phone is actually ringing.
  */
 object CallAlerts {
     private const val CHANNEL = "commitai_incoming_calls"
@@ -88,6 +92,39 @@ object CallAlerts {
         showOverLockScreen(activity, false)
     }
 
+    private val main = Handler(Looper.getMainLooper())
+    private var calling: ToneGenerator? = null
+    private val pulse = object : Runnable {
+        override fun run() {
+            val tone = calling ?: return
+            try {
+                tone.startTone(ToneGenerator.TONE_PROP_BEEP, 180)
+            } catch (_: Exception) {
+            }
+            main.postDelayed(this, 2200)
+        }
+    }
+
+    /** "Calling…": a short soft beep every couple of seconds until the other phone rings. */
+    fun startCalling() {
+        stopRingback()
+        try {
+            calling = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70)
+            main.post(pulse)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun stopCalling() {
+        main.removeCallbacks(pulse)
+        try {
+            calling?.stopTone()
+            calling?.release()
+        } catch (_: Exception) {
+        }
+        calling = null
+    }
+
     fun startRingback() {
         stopRingback()
         try {
@@ -98,7 +135,9 @@ object CallAlerts {
         }
     }
 
+    /** Stops both outgoing sounds (the calling pulse and the ringback). */
     fun stopRingback() {
+        stopCalling()
         try {
             ringback?.stopTone()
             ringback?.release()

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../chat/chat_service.dart';
 import '../../core/theme.dart';
+import '../../models/models.dart';
 import '../../services/reminder_service.dart';
 import '../../state/app_state.dart';
 import '../../widgets/common.dart';
@@ -41,11 +42,13 @@ class _ChatScreenState extends State<ChatScreen> {
   final _text = TextEditingController();
   final _scroll = ScrollController();
   late final ChatService _chat = AppScope.read(context).chat!;
+  late final AppState _app = AppScope.read(context);
   bool _loadingOlder = false;
 
   @override
   void initState() {
     super.initState();
+    _app; // read now: dispose() can't look the app up any more
     _chat.openConversation = widget.conversationId;
     ReminderService.instance.clearMessage(widget.conversationId);
     _chat.addListener(_changed);
@@ -67,6 +70,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    // Leaving the chat: look for promises in what was said since the last look. Only new
+    // messages are read, chit-chat never reaches the AI, and anything found waits for review.
+    if (_chat.messagesOf(widget.conversationId).isNotEmpty) {
+      _app.scanChat(widget.conversationId, withName: widget.otherName.split(' ').first);
+    }
     if (_chat.openConversation == widget.conversationId) _chat.openConversation = null;
     _chat.removeListener(_changed);
     _text.dispose();
@@ -88,6 +96,16 @@ class _ChatScreenState extends State<ChatScreen> {
       context: context,
       builder: (s) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (m.id != null && !_app.isDemo)
+            ListTile(
+              leading: const Icon(Icons.handshake_outlined),
+              title: const Text('Track as commitment'),
+              subtitle: const Text('Get reminded, and see it in Commitments'),
+              onTap: () {
+                Navigator.pop(s);
+                _track(m);
+              },
+            ),
           ListTile(
             leading: const Icon(Icons.copy_rounded),
             title: const Text('Copy'),
@@ -117,6 +135,40 @@ class _ChatScreenState extends State<ChatScreen> {
           ],
         ]),
       ),
+    );
+  }
+
+  Future<void> _track(ChatMessage m) async {
+    final first = widget.otherName.split(' ').first;
+    final saved = await showModalBottomSheet<Commitment>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => TrackMessageSheet(message: m, mine: m.senderId == _chat.myId, otherFirstName: first),
+    );
+    if (saved != null && mounted) {
+      _app.refresh();
+      toast(
+          context,
+          _app.corporate && saved.membershipId == null
+              ? 'Tracking it privately: you’ll find it under Personal.'
+              : 'Tracking it in Commitments',
+          icon: Icons.handshake_rounded);
+    }
+  }
+
+  Future<void> _findCommitments() async {
+    toast(context, 'Looking for commitments…', icon: Icons.search_rounded);
+    final found = await _app.scanChat(widget.conversationId, announce: false);
+    if (!mounted) return;
+    final n = found?.length ?? 0;
+    toast(
+      context,
+      found == null
+          ? 'You’re offline. Try again when you’re connected.'
+          : n == 0
+              ? 'No new commitments in this chat. Long-press a message to track one yourself.'
+              : _app.foundMessage(found),
+      icon: Icons.handshake_rounded,
     );
   }
 
@@ -155,10 +207,12 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
           PopupMenuButton<String>(
             onSelected: (v) async {
+              if (v == 'scan') return _findCommitments();
               await _chat.setBlocked(widget.otherId, v == 'block');
               if (context.mounted) toast(context, v == 'block' ? '$first is blocked' : '$first is unblocked');
             },
             itemBuilder: (_) => [
+              if (!app.isDemo) const PopupMenuItem(value: 'scan', child: Text('Find commitments')),
               blocked
                   ? const PopupMenuItem(value: 'unblock', child: Text('Unblock'))
                   : const PopupMenuItem(value: 'block', child: Text('Block')),
@@ -382,6 +436,126 @@ class _Bubble extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+
+/// "Track as commitment" from a chat message: who promised, what, and by when.
+class TrackMessageSheet extends StatefulWidget {
+  const TrackMessageSheet({super.key, required this.message, required this.mine, required this.otherFirstName});
+  final ChatMessage message;
+  final bool mine;
+  final String otherFirstName;
+
+  @override
+  State<TrackMessageSheet> createState() => _TrackMessageSheetState();
+}
+
+class _TrackMessageSheetState extends State<TrackMessageSheet> {
+  late final _title = TextEditingController(text: _suggestTitle(widget.message.body));
+  late bool _theirs = !widget.mine;
+  DateTime? _due;
+  bool _busy = false;
+  String? _error;
+
+  static String _suggestTitle(String body) {
+    final t = body.trim().replaceAll(RegExp(r'\s+'), ' ');
+    return t.length <= 120 ? t : '${t.substring(0, 117)}…';
+  }
+
+  Future<void> _pickDue() async {
+    final now = DateTime.now();
+    final day = await showDatePicker(
+      context: context,
+      initialDate: _due ?? now.add(const Duration(days: 1)),
+      firstDate: now,
+      lastDate: now.add(const Duration(days: 730)),
+    );
+    if (day == null || !mounted) return;
+    final time = await showTimePicker(context: context, initialTime: const TimeOfDay(hour: 17, minute: 0));
+    if (!mounted) return;
+    setState(() => _due = DateTime(day.year, day.month, day.day, time?.hour ?? 17, time?.minute ?? 0));
+  }
+
+  Future<void> _save() async {
+    if (_title.text.trim().isEmpty) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final m = widget.message;
+      final saved = await AppScope.read(context).backend!.addCommitment(
+        title: _title.text.trim(),
+        dueAt: _due,
+        theirs: _theirs,
+        quote: m.body,
+        conversationId: m.conversationId,
+        messageId: m.id,
+      );
+      if (mounted) Navigator.pop(context, saved);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = '$e';
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _title.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppScope.of(context).palette;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 8, 20, 20 + MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        top: false,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text('Track as commitment', style: AppType.display(20, weight: FontWeight.w600)),
+          const SizedBox(height: 14),
+          SegmentedButton<bool>(
+            segments: [
+              const ButtonSegment(value: false, label: Text('I promised')),
+              ButtonSegment(value: true, label: Text('${widget.otherFirstName} promised')),
+            ],
+            selected: {_theirs},
+            onSelectionChanged: (v) => setState(() => _theirs = v.first),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _title,
+            maxLength: 200,
+            minLines: 1,
+            maxLines: 3,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(labelText: 'What was promised'),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.event_rounded, color: p.accent),
+            title: Text(_due == null
+                ? 'No deadline'
+                : '${MaterialLocalizations.of(context).formatMediumDate(_due!)} · '
+                    '${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(_due!))}'),
+            subtitle: const Text('You’re reminded a day and 2 hours before'),
+            trailing: _due == null ? const Icon(Icons.add_rounded) : IconButton(icon: const Icon(Icons.close_rounded), onPressed: () => setState(() => _due = null)),
+            onTap: _pickDue,
+          ),
+          if (_error != null) Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(_error!, style: const TextStyle(color: AppColors.danger)),
+          ),
+          FilledButton(onPressed: _busy ? null : _save, child: Text(_busy ? 'Saving…' : 'Track it')),
+        ]),
       ),
     );
   }

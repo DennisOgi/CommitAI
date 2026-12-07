@@ -63,6 +63,15 @@ mode is on, personal calls are held, not rung.
   was actually said.
 - **Both sides tracked.** What the *client* promised ("I'll send the PO") is tracked as "client owes us"
   and never counts against the employee.
+- **Commitments from meetings and chats too.** Meetings (up to 6 people) are transcribed like calls, and each
+  person gets the commitments from their own point of view, filed by their own mode. Chats are scanned when you
+  leave a conversation (or from its menu → **Find commitments**): only new messages are read, and small talk never
+  reaches the AI. Long-press any message → **Track as commitment** to add one by hand. A chat commitment goes to
+  the company only when you're in Work mode *and* the other person is a colleague or a company client; otherwise
+  it stays private. Everything found waits for your review (**Confirm** / **Not a commitment**).
+- **Works offline.** With no connection the app still opens, like a messaging app, and shows everything saved on
+  the phone (commitments, calls, contacts, chats) under a "Waiting for network" banner. Calls and changes need a
+  connection; the app catches up by itself when it's back.
 - **Personal calls tracked too, privately.** Personal calls are recorded and their commitments extracted
   for the user alone: they appear on the Commitments tab in Personal mode and never reach the company,
   managers or colleagues (enforced by the database). A **Record my personal calls** switch turns it off.

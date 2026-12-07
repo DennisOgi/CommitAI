@@ -113,11 +113,18 @@ class CallController extends ChangeNotifier {
       recorded = start.recorded;
       disclosure = start.disclosure;
       phase = CallPhase.ringing;
+      unawaited(CallService.calling()); // "Calling…" is audible, then ringback once it really rings
       notifyListeners();
       await _join(start.roomUrl, start.token, scripted: recorded && isClient);
       _watchCall(); // "Calling…" until the other phone really rings (then ringback + "Ringing…")
       return null;
     } catch (e) {
+      if (e is ApiException && e.status == 0 && call == null) {
+        // Never reached the server: nothing to end or report.
+        phase = CallPhase.idle;
+        notifyListeners();
+        return error = "You're offline. Calls need mobile data or Wi-Fi.";
+      }
       error = e.toString();
       unawaited(backend.reportProblem('dial', error!, callId: call?.id));
       await hangUp(); // ends it on the server too, so the other phone stops ringing / waiting
@@ -184,8 +191,10 @@ class CallController extends ChangeNotifier {
     try {
       final start = await backend.startMeeting(userIds, video: video);
       call = start.call;
-      recorded = false;
+      recorded = start.recorded; // commitments are found in meetings too (each person reviews their own)
+      disclosure = start.disclosure;
       phase = CallPhase.ringing;
+      unawaited(CallService.calling()); // "Calling…" is audible, then ringback once it really rings
       notifyListeners();
       await _join(start.roomUrl, start.token, scripted: false);
       _watchCall();

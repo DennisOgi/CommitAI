@@ -6,7 +6,9 @@ import '../../core/theme.dart';
 import '../../models/models.dart';
 import '../../state/app_state.dart';
 import '../../widgets/common.dart';
+import '../../chat/chat_service.dart';
 import '../call/call_detail_screen.dart';
+import '../chat/chat_screen.dart';
 
 class CommitmentDetailScreen extends StatefulWidget {
   const CommitmentDetailScreen({super.key, required this.commitment});
@@ -47,8 +49,12 @@ class _CommitmentDetailScreenState extends State<CommitmentDetailScreen> {
   }
 
   Future<void> _loadEvents() async {
-    final e = await AppScope.read(context).backend!.events(c.id);
-    if (mounted) setState(() => _events = e);
+    try {
+      final e = await AppScope.read(context).backend!.events(c.id);
+      if (mounted) setState(() => _events = e);
+    } catch (_) {
+      // Offline and the history was never opened before: the commitment itself still shows.
+    }
   }
 
   Future<void> _set(CommitmentStatus s, {String? note}) async {
@@ -61,6 +67,8 @@ class _CommitmentDetailScreenState extends State<CommitmentDetailScreen> {
       app.refresh();
       await _loadEvents();
       if (mounted && s == CommitmentStatus.fulfilled) toast(context, 'Marked as kept. Nice work.', icon: Icons.check_circle_rounded);
+    } catch (e) {
+      if (mounted) toast(context, '$e', icon: Icons.cloud_off_rounded); // e.g. offline: nothing changed
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -99,6 +107,9 @@ class _CommitmentDetailScreenState extends State<CommitmentDetailScreen> {
     await AppScope.read(context).backend!.comment(c.id, text);
     _loadEvents();
   }
+
+  /// The chat a chat commitment was made in, if it's on this phone.
+  ChatSummary? _chatSummary(AppState app) => c.conversationId == null ? null : app.chat?.chat(c.conversationId!);
 
   @override
   Widget build(BuildContext context) {
@@ -150,7 +161,13 @@ class _CommitmentDetailScreenState extends State<CommitmentDetailScreen> {
           Card(
             child: InkWell(
               borderRadius: BorderRadius.circular(16),
-              onTap: c.callId == null ? null : () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => CallDetailScreen(callId: c.callId!))),
+              onTap: c.callId != null
+                  ? () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => CallDetailScreen(callId: c.callId!)))
+                  : _chatSummary(app) != null
+                      ? () => Navigator.of(context).push(MaterialPageRoute(
+                          builder: (_) => ChatScreen(
+                              conversationId: c.conversationId!, otherId: _chatSummary(app)!.otherId, otherName: _chatSummary(app)!.otherName)))
+                      : null,
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -160,11 +177,18 @@ class _CommitmentDetailScreenState extends State<CommitmentDetailScreen> {
                   const SizedBox(height: 10),
                   Row(children: [
                     Text(
-                      'Said ${c.quoteOffsetMs != null ? 'at ${two(c.quoteOffsetMs! ~/ 60000)}:${two((c.quoteOffsetMs! ~/ 1000) % 60)} ' : ''}on the call',
+                      c.source == 'chat'
+                          ? 'Written in the chat'
+                          : 'Said ${c.quoteOffsetMs != null ? 'at ${two(c.quoteOffsetMs! ~/ 60000)}:${two((c.quoteOffsetMs! ~/ 1000) % 60)} ' : ''}'
+                              'in the ${c.source == 'meeting' ? 'meeting' : 'call'}',
                       style: t.bodySmall,
                     ),
                     const Spacer(),
-                    if (c.callId != null) Text('Open call ›', style: TextStyle(color: app.palette.accent, fontWeight: FontWeight.w600, fontSize: 13)),
+                    if (c.callId != null)
+                      Text(c.source == 'meeting' ? 'Open meeting ›' : 'Open call ›',
+                          style: TextStyle(color: app.palette.accent, fontWeight: FontWeight.w600, fontSize: 13))
+                    else if (_chatSummary(app) != null)
+                      Text('Open chat ›', style: TextStyle(color: app.palette.accent, fontWeight: FontWeight.w600, fontSize: 13)),
                   ]),
                 ]),
               ),
@@ -172,7 +196,43 @@ class _CommitmentDetailScreenState extends State<CommitmentDetailScreen> {
           ),
         ],
         const SizedBox(height: 18),
-        if (c.isLive || c.status == CommitmentStatus.missed || c.status == CommitmentStatus.pendingReview) ...[
+        if (mine && c.status == CommitmentStatus.pendingReview) ...[
+          // Found by the AI (chat, meeting or call) and not reviewed yet: nothing reaches a
+          // manager until it's confirmed here (or 24 hours pass, for confident findings).
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                const Text('Is this a real commitment?', style: TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 4),
+                Text(
+                  app.corporate && c.membershipId != null
+                      ? 'Confirm to track it. Your manager sees it once confirmed (or after 24 hours).'
+                      : 'Confirm to track it and get reminders. Only you can see it.',
+                  style: const TextStyle(color: AppColors.textDim, fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+                Row(children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _busy ? null : () => _set(CommitmentStatus.cancelled, note: 'Not a commitment'),
+                      child: const Text('Not a commitment'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _busy ? null : () => _set(CommitmentStatus.open),
+                      icon: const Icon(Icons.check_rounded),
+                      label: const Text('Confirm'),
+                    ),
+                  ),
+                ]),
+                TextButton(onPressed: _busy ? null : _reschedule, child: const Text('Change the deadline')),
+              ]),
+            ),
+          ),
+        ] else if (c.isLive || c.status == CommitmentStatus.missed) ...[
           if (mine && !c.byClient) ...[
             FilledButton.icon(
               onPressed: _busy ? null : () => _set(CommitmentStatus.fulfilled),
@@ -246,7 +306,12 @@ class _EventRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (IconData icon, String text) = switch (e.kind) {
-      'created' => (Icons.auto_awesome_rounded, e.payload['manual'] == true ? '${e.actorName} added this' : 'Detected by Commit Call on the call'),
+      'created' => (
+          Icons.auto_awesome_rounded,
+          e.payload['manual'] == true
+              ? '${e.actorName} added this'
+              : 'Found by Commit Call in the ${switch (e.payload['source']) { 'chat' => 'chat', 'meeting' => 'meeting', _ => 'call' }}'
+        ),
       'confirmed' => (Icons.verified_rounded, e.payload['auto'] == true ? 'Auto-shared (not reviewed within 24h)' : '${e.actorName} confirmed it'),
       'status_changed' => (Icons.swap_horiz_rounded, '${e.actorName} moved it to ${(e.payload['to'] ?? '').toString().replaceAll('_', ' ')}'),
       'due_changed' => (Icons.event_repeat_rounded, '${e.actorName} changed the deadline'),

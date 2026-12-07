@@ -35,12 +35,29 @@ class _HomeShellState extends State<HomeShell> {
   static final _noChat = ValueNotifier(0);
   int _index = 0;
 
+  AppState? _app;
+
+  /// App-wide short messages (e.g. commitments found in a chat just left).
+  void _showNotice() {
+    final msg = _app?.notice.value;
+    if (msg == null || !mounted) return;
+    _app!.notice.value = null;
+    toast(context, msg, icon: Icons.handshake_rounded);
+  }
+
+  @override
+  void dispose() {
+    _app?.notice.removeListener(_showNotice);
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final app = AppScope.read(context);
+      _app = app..notice.addListener(_showNotice);
       if (app.pendingWorkSetup) {
         app.pendingWorkSetup = false;
         _switch(AppMode.corporate);
@@ -333,6 +350,10 @@ class _HomeShellState extends State<HomeShell> {
                     ),
                   ]),
                 ),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 250),
+                  child: app.online ? const SizedBox(width: double.infinity) : const _OfflineBanner(),
+                ),
                 Expanded(
                   child: AnimatedSwitcher(
                     duration: const Duration(milliseconds: 280),
@@ -361,4 +382,33 @@ class _HomeShellState extends State<HomeShell> {
       ),
     );
   }
+}
+
+/// "Waiting for network", as messaging apps show it: everything saved stays usable;
+/// calls, sending and changes need a connection.
+class _OfflineBanner extends StatelessWidget {
+  const _OfflineBanner();
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 2),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            color: AppColors.outline.withValues(alpha: .55),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const Row(children: [
+            Icon(Icons.cloud_off_rounded, size: 16, color: AppColors.textDim),
+            SizedBox(width: 9),
+            Expanded(
+              child: Text('Waiting for network · showing saved data. Calls need internet.',
+                  style: TextStyle(fontSize: 12.5, color: AppColors.textDim, fontWeight: FontWeight.w600)),
+            ),
+            SizedBox(width: 8),
+            SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.6, color: AppColors.textDim)),
+          ]),
+        ),
+      );
 }

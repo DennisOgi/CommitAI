@@ -66,7 +66,17 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
     final forMember = widget.memberId != null;
     final body = Loader<List<Commitment>>(
       load: (b) => b.commitments(team: forMember, memberId: widget.memberId),
-      builder: (context, all, reload) {
+      builder: (context, everything, reload) {
+        // Where each commitment came from; hand-added ones count with calls.
+        bool shown(Commitment c) =>
+            forMember ||
+            switch (c.source) {
+              'chat' => _on.contains(_Source.chats),
+              'meeting' => _on.contains(_Source.meetings),
+              _ => _on.contains(_Source.calls),
+            };
+        final all = everything.where(shown).toList();
+        final anyTracked = forMember || _on.any((s) => s != _Source.calendar);
         final now = DateTime.now();
         final endOfToday = DateTime(now.year, now.month, now.day, 23, 59);
         final mine = all.where((c) => !c.byClient).toList();
@@ -114,30 +124,13 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
               ),
             if (!forMember && _on.contains(_Source.calendar))
               const Padding(padding: EdgeInsets.only(bottom: 12), child: AgendaScreen(embedded: true)),
-            if (!forMember && (_on.contains(_Source.chats) || _on.contains(_Source.meetings)))
-              Padding(
-                padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
-                child: Row(children: [
-                  const Icon(Icons.schedule_rounded, size: 16, color: AppColors.textFaint),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'Commitments from ${[
-                        if (_on.contains(_Source.chats)) 'chats',
-                        if (_on.contains(_Source.meetings)) 'meetings'
-                      ].join(' and ')} are coming soon.',
-                      style: const TextStyle(color: AppColors.textFaint, fontSize: 12.5),
-                    ),
-                  ),
-                ]),
-              ),
             if (!forMember && _on.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(24),
                 child: Text('Turn on a source above to see its commitments.',
                     textAlign: TextAlign.center, style: TextStyle(color: AppColors.textDim)),
               ),
-            if (forMember || _on.contains(_Source.calls)) ...[
+            if (anyTracked) ...[
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
@@ -184,7 +177,8 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
                 const EmptyState(
                   icon: Icons.handshake_rounded,
                   title: 'Nothing here',
-                  body: 'Commitments from your calls land here automatically.',
+                  body: 'Commitments from your calls, meetings and chats land here automatically. '
+                      'In a chat, long-press a message to track one yourself.',
                 ),
             ],
           ]),

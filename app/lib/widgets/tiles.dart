@@ -59,7 +59,11 @@ class CommitmentTile extends StatelessWidget {
                       const SizedBox(height: 4),
                       Text(
                         [
-                          if (c.byClient) 'Client committed' else if (showEmployee && c.employeeName != null) c.employeeName!,
+                          if (c.source == 'chat') 'Chat' else if (c.source == 'meeting') 'Meeting',
+                          if (c.byClient)
+                            c.source == 'call' ? 'Client committed' : 'They committed'
+                          else if (showEmployee && c.employeeName != null)
+                            c.employeeName!,
                           if (c.clientName != null) c.clientName!,
                         ].join(' · '),
                         style: const TextStyle(fontSize: 13, color: AppColors.textDim),

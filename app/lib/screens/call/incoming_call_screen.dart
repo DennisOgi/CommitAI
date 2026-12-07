@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/theme.dart';
@@ -129,15 +130,9 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> with SingleTick
                           : 'Incoming call · Commit Call',
                   style: const TextStyle(color: AppColors.textDim, fontSize: 15)),
             ]),
-            const Spacer(flex: 2),
-            Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: _Action(color: AppColors.danger, icon: Icons.call_end_rounded, label: 'Decline', onTap: _decline, rotate: false),
-              ),
-              _AnswerButton(onAnswer: _accept),
-            ]),
-            const SizedBox(height: 48),
+            const Spacer(),
+            SwipeToAnswer(onAnswer: _accept, onDecline: _decline),
+            const SizedBox(height: 28),
           ]),
         ),
       ),
@@ -145,125 +140,208 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> with SingleTick
   }
 }
 
-class _Action extends StatelessWidget {
-  const _Action({required this.color, required this.icon, required this.label, required this.onTap, required this.rotate});
-  final Color color;
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-  final bool rotate;
-
-  @override
-  Widget build(BuildContext context) => Column(children: [
-        GestureDetector(
-          onTap: onTap,
-          child: Container(
-            width: 78,
-            height: 78,
-            decoration: BoxDecoration(
-                color: color, shape: BoxShape.circle, boxShadow: [BoxShadow(color: color.withValues(alpha: .5), blurRadius: 24)]),
-            child: Transform.rotate(angle: rotate ? math.pi * .75 : 0, child: Icon(icon, color: Colors.white, size: 34)),
-          ),
-        ),
-        const SizedBox(height: 10),
-        Text(label, style: const TextStyle(color: AppColors.textDim, fontWeight: FontWeight.w600)),
-      ]);
-}
-
-/// The green answer button, alive like a ringing phone: expanding rings, a wiggling handset,
-/// a gentle bounce. Tap it, or swipe it up, to answer.
-class _AnswerButton extends StatefulWidget {
-  const _AnswerButton({required this.onAnswer});
+/// WhatsApp-style answer control: one phone handle in the middle of a track.
+/// * swipe it **up** to answer (it turns green), **down** to decline (it turns red);
+/// * animated arrows and labels above and below say so, all the time;
+/// * a plain tap only shakes it and shows the hint, so a phone in a pocket can't answer itself;
+/// * screen readers get "Answer" and "Decline" actions.
+class SwipeToAnswer extends StatefulWidget {
+  const SwipeToAnswer({super.key, required this.onAnswer, required this.onDecline});
   final VoidCallback onAnswer;
+  final VoidCallback onDecline;
 
   @override
-  State<_AnswerButton> createState() => _AnswerButtonState();
+  State<SwipeToAnswer> createState() => _SwipeToAnswerState();
 }
 
-class _AnswerButtonState extends State<_AnswerButton> with TickerProviderStateMixin {
-  late final _ring = AnimationController(vsync: this, duration: const Duration(milliseconds: 1600))..repeat();
+class _SwipeToAnswerState extends State<SwipeToAnswer> with TickerProviderStateMixin {
+  static const _reach = 120.0; // how far the handle travels each way
+  static const _trigger = 80.0; // past this (or a quick flick) it counts
+  late final _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 1600))..repeat();
   late final _wiggle = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))..repeat();
-  double _drag = 0; // how far it's been swiped up (px)
+  double _from = 0; // where the handle springs back from
+  late final AnimationController _back = AnimationController(vsync: this, duration: const Duration(milliseconds: 220))
+    ..addListener(() => setState(() => _drag = _from * (1 - Curves.easeOut.transform(_back.value))));
+  late final _nudge = AnimationController(vsync: this, duration: const Duration(milliseconds: 700));
+  double _drag = 0; // + up (answer), - down (decline)
   bool _done = false;
+  bool _hint = false;
 
   @override
   void dispose() {
-    _ring.dispose();
+    _pulse.dispose();
     _wiggle.dispose();
+    _back.dispose();
+    _nudge.dispose();
     super.dispose();
   }
 
-  void _answer() {
+  void _finish(bool answer) {
     if (_done) return;
     _done = true;
     HapticFeedback.mediumImpact();
-    widget.onAnswer();
+    setState(() => _drag = answer ? _reach : -_reach);
+    answer ? widget.onAnswer() : widget.onDecline();
+  }
+
+  void _release(DragEndDetails d) {
+    if (_done) return;
+    final v = d.primaryVelocity ?? 0; // negative = upwards
+    if (_drag > _trigger || v < -700) return _finish(true);
+    if (_drag < -_trigger || v > 700) return _finish(false);
+    _from = _drag;
+    _back.forward(from: 0);
+  }
+
+  /// A tap doesn't answer: show how instead (a little up-down hop and the hint text).
+  void _tapped() {
+    HapticFeedback.selectionClick();
+    setState(() => _hint = true);
+    _nudge.forward(from: 0);
+    Future.delayed(const Duration(seconds: 3), () {
+      if (mounted) setState(() => _hint = false);
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    const color = AppColors.success;
-    return Column(mainAxisSize: MainAxisSize.min, children: [
-      GestureDetector(
-        onTap: _answer,
-        onVerticalDragUpdate: (d) => setState(() => _drag = (_drag - d.delta.dy).clamp(0, 140)),
-        onVerticalDragEnd: (d) {
-          if (_drag > 70 || (d.primaryVelocity ?? 0) < -600) {
-            _answer();
-          } else {
-            setState(() => _drag = 0);
-          }
-        },
-        child: AnimatedBuilder(
-          animation: Listenable.merge([_ring, _wiggle]),
-          builder: (context, _) {
-            final w = _wiggle.value;
-            // Handset shakes for the first third of each beat, then rests (like a ringing phone).
-            final shake = w < .33 ? math.sin(w * 3 * math.pi * 6) * .28 * (1 - w * 3) : 0.0;
-            final bounce = _drag > 0 ? 0.0 : -6 * math.sin(w * math.pi).abs() * (w < .5 ? 1 : 0);
-            return Transform.translate(
-              offset: Offset(0, -_drag + bounce),
-              child: SizedBox(
-                width: 150,
-                height: 150,
-                child: Stack(alignment: Alignment.center, children: [
-                  for (final k in [0.0, .5])
-                    Builder(builder: (_) {
-                      final t = (_ring.value + k) % 1;
-                      return Container(
-                        width: 78 + 70 * t,
-                        height: 78 + 70 * t,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(color: color.withValues(alpha: (1 - t) * .55), width: 2),
-                        ),
-                      );
-                    }),
-                  Container(
-                    width: 78,
-                    height: 78,
-                    decoration: BoxDecoration(
-                      color: color,
-                      shape: BoxShape.circle,
-                      boxShadow: [BoxShadow(color: color.withValues(alpha: .55), blurRadius: 26)],
-                    ),
-                    child: Transform.rotate(angle: shake, child: const Icon(Icons.call_rounded, color: Colors.white, size: 36)),
-                  ),
-                ]),
-              ),
-            );
+    final up = (_drag / _reach).clamp(0.0, 1.0);
+    final down = (-_drag / _reach).clamp(0.0, 1.0);
+    final color = Color.lerp(Color.lerp(AppColors.success, const Color(0xFF2E7D5B), .15)!, AppColors.danger, down)!;
+    return Semantics(
+      label: 'Incoming call. Swipe up to answer, swipe down to decline.',
+      customSemanticsActions: {
+        const CustomSemanticsAction(label: 'Answer'): () => _finish(true),
+        const CustomSemanticsAction(label: 'Decline'): () => _finish(false),
+      },
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        _Cue(label: 'Swipe up to answer', color: AppColors.success, up: true, anim: _wiggle, fade: 1 - down, highlight: up),
+        const SizedBox(height: 6),
+        GestureDetector(
+          onTap: _tapped,
+          onVerticalDragStart: (_) => _back.stop(),
+          onVerticalDragUpdate: (d) {
+            if (_done) return;
+            final before = _drag;
+            setState(() => _drag = (_drag - d.delta.dy).clamp(-_reach, _reach));
+            // A tick when crossing the point of no return, like a physical switch.
+            if ((before.abs() < _trigger) != (_drag.abs() < _trigger)) HapticFeedback.selectionClick();
           },
+          onVerticalDragEnd: _release,
+          child: SizedBox(
+            width: 170,
+            height: 2 * _reach + 90,
+            child: AnimatedBuilder(
+              animation: Listenable.merge([_pulse, _wiggle, _nudge]),
+              builder: (context, _) {
+                final w = _wiggle.value;
+                final idle = _drag == 0 && !_done;
+                // The handset shakes like a ringing phone while nobody touches it.
+                final shake = idle && w < .33 ? math.sin(w * 3 * math.pi * 6) * .28 * (1 - w * 3) : 0.0;
+                final hop = _nudge.isAnimating ? -22 * math.sin(_nudge.value * math.pi * 2) * (1 - _nudge.value) : 0.0;
+                return Stack(alignment: Alignment.center, children: [
+                  // The track: shows where the handle can go.
+                  Container(
+                    width: 74,
+                    height: 2 * _reach + 74,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(40),
+                      gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [
+                        AppColors.success.withValues(alpha: .10 + .25 * up),
+                        Colors.white.withValues(alpha: .03),
+                        AppColors.danger.withValues(alpha: .10 + .25 * down),
+                      ]),
+                      border: Border.all(color: Colors.white.withValues(alpha: .07)),
+                    ),
+                  ),
+                  Positioned(top: 18, child: Icon(Icons.call_rounded, size: 20, color: AppColors.success.withValues(alpha: .5 + .5 * up))),
+                  Positioned(bottom: 18, child: Icon(Icons.call_end_rounded, size: 20, color: AppColors.danger.withValues(alpha: .5 + .5 * down))),
+                  Transform.translate(
+                    offset: Offset(0, -_drag + hop),
+                    child: Stack(alignment: Alignment.center, children: [
+                      if (idle)
+                        for (final k in [0.0, .5])
+                          Builder(builder: (_) {
+                            final t = (_pulse.value + k) % 1;
+                            return Container(
+                              width: 78 + 60 * t,
+                              height: 78 + 60 * t,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(color: color.withValues(alpha: (1 - t) * .5), width: 2),
+                              ),
+                            );
+                          }),
+                      Container(
+                        width: 78,
+                        height: 78,
+                        decoration: BoxDecoration(
+                          color: color,
+                          shape: BoxShape.circle,
+                          boxShadow: [BoxShadow(color: color.withValues(alpha: .55), blurRadius: 26)],
+                        ),
+                        child: Transform.rotate(
+                          // The handset tips over into "hang up" as it's pulled down.
+                          angle: shake + down * math.pi * .75,
+                          child: const Icon(Icons.call_rounded, color: Colors.white, size: 36),
+                        ),
+                      ),
+                    ]),
+                  ),
+                ]);
+              },
+            ),
+          ),
         ),
-      ),
-      const SizedBox(height: 2),
-      Row(mainAxisSize: MainAxisSize.min, children: [
-        AnimatedBuilder(
-          animation: _wiggle,
-          builder: (_, child) => Transform.translate(offset: Offset(0, -4 * math.sin(_wiggle.value * math.pi)), child: child),
-          child: const Icon(Icons.keyboard_arrow_up_rounded, size: 18, color: AppColors.textDim),
+        const SizedBox(height: 6),
+        _Cue(label: 'Swipe down to decline', color: AppColors.danger, up: false, anim: _wiggle, fade: 1 - up, highlight: down),
+        AnimatedOpacity(
+          opacity: _hint ? 1 : 0,
+          duration: const Duration(milliseconds: 200),
+          child: const Padding(
+            padding: EdgeInsets.only(top: 10),
+            child: Text('Swipe the phone, don’t tap it', style: TextStyle(color: AppColors.text, fontWeight: FontWeight.w600)),
+          ),
         ),
-        const Text('Answer', style: TextStyle(color: AppColors.textDim, fontWeight: FontWeight.w600)),
       ]),
-    ]);
+    );
+  }
+}
+
+/// Moving chevrons and a label: "Swipe up to answer" / "Swipe down to decline".
+class _Cue extends StatelessWidget {
+  const _Cue({required this.label, required this.color, required this.up, required this.anim, required this.fade, required this.highlight});
+  final String label;
+  final Color color;
+  final bool up;
+  final Animation<double> anim;
+  final double fade;
+  final double highlight;
+
+  @override
+  Widget build(BuildContext context) {
+    final arrows = AnimatedBuilder(
+      animation: anim,
+      builder: (_, __) => Column(mainAxisSize: MainAxisSize.min, children: [
+        for (var i = 0; i < 3; i++)
+          Builder(builder: (_) {
+            // A wave running in the swipe direction: each chevron lights up in turn.
+            final phase = ((anim.value * 3) - (up ? 2 - i : i)) % 3;
+            final a = (1 - (phase - .5).abs() * 1.6).clamp(.15, 1.0);
+            return Align(
+              heightFactor: .45,
+              child: Icon(up ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+                  size: 26, color: color.withValues(alpha: a.toDouble())),
+            );
+          }),
+      ]),
+    );
+    final text = Text(label,
+        style: TextStyle(
+            color: Color.lerp(AppColors.textDim, color, highlight), fontWeight: FontWeight.w700, fontSize: 13.5, letterSpacing: .2));
+    return Opacity(
+      opacity: fade.clamp(.25, 1.0),
+      child: Column(mainAxisSize: MainAxisSize.min, children: up ? [text, const SizedBox(height: 4), arrows] : [arrows, const SizedBox(height: 4), text]),
+    );
   }
 }

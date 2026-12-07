@@ -332,11 +332,21 @@ class Commitment {
     this.employeeName,
     this.membershipId,
     this.completedAt,
+    this.source = 'call',
+    this.conversationId,
+    this.messageId,
   });
 
   final String id;
   String title;
   CommitmentStatus status;
+
+  /// Where it came from: call | meeting | chat | manual.
+  final String source;
+
+  /// Chat commitments: the conversation (and message) it was made in.
+  final String? conversationId;
+  final String? messageId;
   final String owner; // employee | client
   String category;
   final String priority;
@@ -377,6 +387,9 @@ class Commitment {
         employeeName: j['employee_name'],
         membershipId: j['membership_id'],
         completedAt: _dt(j['completed_at']),
+        source: j['source'] ?? (j['call_id'] == null ? 'manual' : 'call'),
+        conversationId: j['conversation_id'],
+        messageId: j['message_id'],
       );
 }
 

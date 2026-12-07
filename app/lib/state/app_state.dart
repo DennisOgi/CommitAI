@@ -81,6 +81,39 @@ class AppState extends ChangeNotifier {
   /// Bumped whenever data may have changed (mode switch, call ended, review saved).
   int dataVersion = 0;
 
+  /// A short message for the home screen to show (e.g. "2 commitments found in your chat").
+  final ValueNotifier<String?> notice = ValueNotifier(null);
+
+  /// Look for commitments in a chat's new messages (called when leaving a chat, or from its menu).
+  /// What's found waits in Commitments for review. Null when the scan couldn't run (offline).
+  Future<List<Commitment>?> scanChat(String conversationId, {String? withName, bool announce = true}) async {
+    final b = backend;
+    if (b == null || b is DemoBackend) return const [];
+    try {
+      final found = await b.scanChat(conversationId);
+      if (found.isNotEmpty) {
+        refresh();
+        if (announce) notice.value = foundMessage(found, withName: withName);
+      }
+      return found;
+    } catch (_) {
+      return null; // offline: the next scan picks these messages up
+    }
+  }
+
+  /// "2 commitments found in your chat with Chidi…", saying where to review them: a chat with
+  /// someone outside the company is kept private, so in Work mode it's under Personal.
+  String foundMessage(List<Commitment> found, {String? withName}) {
+    final n = found.length;
+    final private = found.where((c) => c.membershipId == null).length;
+    final where = corporate && private == n
+        ? 'Switch to Personal to review ${n == 1 ? 'it' : 'them'} (private to you).'
+        : corporate && private > 0
+            ? 'Review them in Commitments; $private private one${private == 1 ? ' is' : 's are'} under Personal.'
+            : 'Review ${n == 1 ? 'it' : 'them'} in Commitments.';
+    return '$n commitment${n == 1 ? '' : 's'} found in your chat${withName == null ? '' : ' with $withName'}. $where';
+  }
+
   /// Latest incoming call waiting for an answer.
   final ValueNotifier<IncomingCall?> incoming = ValueNotifier(null);
 
@@ -178,7 +211,8 @@ class AppState extends ChangeNotifier {
         // use instead of sending a stale one (which the server refuses).
         if (s != null && (s.isExpired || (s.expiresAt != null && DateTime.fromMillisecondsSinceEpoch(s.expiresAt! * 1000).difference(DateTime.now()).inSeconds < 60))) {
           try {
-            s = (await auth.refreshSession()).session ?? s;
+            // Offline, the sign-in library keeps retrying for a while: don't hold every request up.
+            s = (await auth.refreshSession().timeout(const Duration(seconds: 5))).session ?? s;
           } catch (_) {
             // Offline: try with what we have; the server answer decides.
           }
@@ -275,8 +309,21 @@ class AppState extends ChangeNotifier {
         } catch (_) {}
       }());
     } else {
-      session = await b.me();
+      try {
+        // A bad connection ("connected" but no internet) can take long to fail: don't keep the
+        // user on the splash screen for it.
+        session = await b.me().timeout(const Duration(seconds: 8),
+            onTimeout: () => throw ApiException(0, offlineMessage));
+      } on ApiException catch (e) {
+        // No connection and nothing saved yet (e.g. first open after an update): open anyway
+        // from the sign-in itself, like a messaging app, and fill in the rest once online.
+        final fallback = e.status == 0 || e.status >= 500 ? _offlineSession() : null;
+        if (fallback == null) rethrow;
+        b.online.value = false; // shows the "Waiting for network" banner and starts checking
+        session = fallback;
+      }
     }
+    _watchConnection(b);
     calls?.dispose();
     calls = CallController(b, session!.profile.fullName);
     chat?.dispose();
@@ -298,6 +345,73 @@ class AppState extends ChangeNotifier {
     status = b is DemoBackend || _onboarded ? AuthStatus.ready : AuthStatus.onboarding;
     notifyListeners();
     unawaited(syncContacts()); // daily refresh: new contacts, and people who joined since
+  }
+
+  /// False while the server can't be reached: the app keeps working from saved data.
+  bool get online => backend?.online.value ?? true;
+  VoidCallback? _onlineListener;
+  Backend? _watched;
+
+  void _watchConnection(Backend b) {
+    if (_onlineListener != null) _watched?.online.removeListener(_onlineListener!);
+    var was = b.online.value;
+    _watched = b;
+    _onlineListener = () {
+      final now = b.online.value;
+      if (now == was || backend != b) return;
+      was = now;
+      notifyListeners();
+      if (now) {
+        _probe?.cancel();
+        unawaited(_backOnline(b));
+      } else {
+        _startProbe(b);
+      }
+    };
+    b.online.addListener(_onlineListener!);
+    if (!b.online.value) _startProbe(b);
+  }
+
+  Timer? _probe;
+
+  /// While offline, check now and then whether the server is back (the answer flips `online`).
+  void _startProbe(Backend b) {
+    _probe?.cancel();
+    _probe = Timer.periodic(const Duration(seconds: 10), (t) async {
+      if (backend != b || b.online.value) return t.cancel();
+      try {
+        await b.me();
+      } catch (_) {}
+    });
+  }
+
+  /// Connection is back: bring the profile and every screen up to date.
+  Future<void> _backOnline(Backend b) async {
+    try {
+      final uid = session?.profile.id;
+      if (uid != null) b.cacheScope(uid, mode.name);
+      final fresh = await b.me();
+      if (backend != b) return;
+      session = fresh;
+    } on ApiException catch (e) {
+      if (e.status == 401 && backend == b) return signOut();
+    } catch (_) {}
+    refresh();
+    unawaited(chat?.refreshChats());
+  }
+
+  /// A session built from the phone's own sign-in, for opening with no connection and nothing
+  /// saved. Null when there is no signed-in account to build it from.
+  Session? _offlineSession() {
+    if (!AppConfig.supabaseEnabled) return null;
+    final user = sb.Supabase.instance.client.auth.currentUser;
+    if (user == null) return null;
+    final meta = user.userMetadata ?? const {};
+    final name = (meta['full_name'] as String?)?.trim();
+    return Session(
+      profile: Profile(id: user.id, fullName: name == null || name.isEmpty ? (user.email ?? '').split('@').first : name),
+      mode: AppMode.personal,
+    );
   }
 
   Timer? _ringWatch;
@@ -387,6 +501,10 @@ class AppState extends ChangeNotifier {
     _corpSession = null;
     if (AppConfig.supabaseEnabled) await sb.Supabase.instance.client.auth.signOut().catchError((_) {});
     await _incomingSub?.cancel();
+    if (_onlineListener != null) _watched?.online.removeListener(_onlineListener!);
+    _onlineListener = null;
+    _watched = null;
+    _probe?.cancel();
     calls?.dispose();
     calls = null;
     chat?.dispose();

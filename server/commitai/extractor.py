@@ -379,11 +379,25 @@ _PERSONAL_NOTE = ("This is a PERSONAL call between private individuals, not a wo
                   "actually talk about it.")
 
 
+_MEETING_NOTE = ("This is a MEETING with several people, not a two-person call. EMPLOYEE is the app's user; every "
+                 "CLIENT line is one of the other participants, whose name is in [brackets] at the start of the line. "
+                 "Report what EMPLOYEE promised (owner employee) and what others promised to EMPLOYEE or the group "
+                 "(owner client, naming who in the title, e.g. 'Tunde to share the budget'). Ignore promises between "
+                 "two other participants that don't involve EMPLOYEE. Don't quote the [name] prefix.")
+
+_CHAT_NOTE = ("This is a written CHAT (text messages), not a spoken call. Each line is one message; 'Call started' "
+              "is when the first of these messages was sent, and later messages may be hours or days later. "
+              "Only report real commitments (a promise to do something, often with a time), not greetings, "
+              "questions or small talk. Most chats contain none: an empty list is the usual answer.")
+
+_MEDIUM_NOTES = {"meeting": _MEETING_NOTE, "chat": _CHAT_NOTE}
+
+
 def build_prompt(segments: list[Segment], call_time: datetime, tz: ZoneInfo, employee_name: str, client_name: str,
-                 flags: list[int] | None, voicemail: bool, personal: bool = False) -> str:
+                 flags: list[int] | None, voicemail: bool, personal: bool = False, medium: str = "call") -> str:
     """The user turn shared by every provider: call context, notes, then the transcript as data."""
     local = call_time.astimezone(tz)
-    notes = []
+    notes = [_MEDIUM_NOTES[medium]] if medium in _MEDIUM_NOTES else []
     if personal:
         notes.append(_PERSONAL_NOTE)
     if voicemail:
@@ -472,8 +486,9 @@ class GeminiExtractor:
 
     async def extract(self, segments: list[Segment], call_time: datetime,
                       employee_name: str = "the employee", client_name: str = "the client",
-                      flags: list[int] | None = None, voicemail: bool = False, personal: bool = False) -> Extraction:
-        user = build_prompt(segments, call_time, self.tz, employee_name, client_name, flags, voicemail, personal)
+                      flags: list[int] | None = None, voicemail: bool = False, personal: bool = False,
+                      medium: str = "call") -> Extraction:
+        user = build_prompt(segments, call_time, self.tz, employee_name, client_name, flags, voicemail, personal, medium)
         try:
             data = await _with_retries(lambda: self._generate(user, schema_in_config=True))
         except httpx.HTTPStatusError as e:
@@ -496,8 +511,9 @@ class LLMExtractor:
 
     async def extract(self, segments: list[Segment], call_time: datetime,
                       employee_name: str = "the employee", client_name: str = "the client",
-                      flags: list[int] | None = None, voicemail: bool = False, personal: bool = False) -> Extraction:
-        user = build_prompt(segments, call_time, self.tz, employee_name, client_name, flags, voicemail, personal)
+                      flags: list[int] | None = None, voicemail: bool = False, personal: bool = False,
+                      medium: str = "call") -> Extraction:
+        user = build_prompt(segments, call_time, self.tz, employee_name, client_name, flags, voicemail, personal, medium)
         body = {
             "model": self.model,
             "temperature": 0,
@@ -580,7 +596,8 @@ def make_llm(tz: str):
 
 async def extract(segments: list[Segment], call_time: datetime, *, tz: str = "Africa/Lagos",
                   employee_name: str = "the employee", client_name: str = "the client",
-                  flags: list[int] | None = None, voicemail: bool = False, personal: bool = False) -> Extraction:
+                  flags: list[int] | None = None, voicemail: bool = False, personal: bool = False,
+                  medium: str = "call") -> Extraction:
     """Best available extractor, always grounded against the transcript.
 
     Falls back to the rule-based extractor if no AI provider is configured or it keeps failing,
@@ -593,7 +610,7 @@ async def extract(segments: list[Segment], call_time: datetime, *, tz: str = "Af
     if llm is not None:
         try:
             result = await llm.extract(segments, call_time, employee_name, client_name, flags=flags, voicemail=voicemail,
-                                       personal=personal)
+                                       personal=personal, medium=medium)
             result = ground(result, segments, call_time.astimezone(zone), zone, flags)
             if not voicemail:
                 add_missed(result, HeuristicExtractor(tz).extract(segments, call_time), segments, call_time.astimezone(zone), zone, flags)

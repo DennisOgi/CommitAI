@@ -31,6 +31,7 @@ class MainActivity : FlutterFragmentActivity() {
                         call.argument<Boolean>("work") ?: false,
                     )
                     "stopRing" -> CallAlerts.stopRinging(this)
+                    "calling" -> CallAlerts.startCalling()
                     "ringback" -> CallAlerts.startRingback()
                     "stopRingback" -> CallAlerts.stopRingback()
                     else -> {

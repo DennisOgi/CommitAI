@@ -10,12 +10,14 @@ import base64
 import hashlib
 import hmac
 import logging
+import re
 import secrets
 import time
 from collections import Counter, defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 import phonenumbers
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -28,7 +30,7 @@ from . import bot_runner
 from .auth import CurrentUser, InternalOnly, check_pin, hash_pin, mint_corp_session, read_corp_session
 from .config import settings
 from .daily import daily
-from .extractor import CATEGORIES, Segment, extract, merge_fragments
+from .extractor import CATEGORIES, Segment, extract, merge_fragments, resolve_due
 from .push import pusher
 from .routing import Decision, InboundContext, Mode, RoutingResult, route_inbound, should_record_outbound
 from .store import Store, make_store, now_iso
@@ -1108,13 +1110,19 @@ class MeetingBody(BaseModel):
     user_ids: list[str] = Field(min_length=1, max_length=5)   # up to 6 people with the host
     video: bool = False
     title: str | None = Field(default=None, max_length=80)
+    # Find the commitments made in the meeting (each person reviews their own).
+    track: bool = True
 
 
 @app.post("/v1/meetings")
 async def start_meeting(body: MeetingBody, user_id: str = CurrentUser):
     """A conference call: the host and up to 5 people on Commit Call, voice or video.
     Everyone is rung at once; anyone can leave without ending it for the others.
-    Meetings aren't recorded (no commitment extraction yet)."""
+
+    With ``track`` on (the default) the meeting is transcribed like a call, and each person gets
+    the commitments from *their* point of view: what they promised, and what others promised them.
+    Each leg follows that person's own rules: Work mode → their company (their manager sees it
+    after review), Personal mode → private to them (unless they switched personal recording off)."""
     invitees = list(dict.fromkeys(u for u in body.user_ids if u != user_id))
     if not invitees:
         raise HTTPException(422, "Add at least one other person.")
@@ -1124,29 +1132,58 @@ async def start_meeting(body: MeetingBody, user_id: str = CurrentUser):
         raise HTTPException(404, "Someone you added isn't on Commit Call any more.")
     presence = await presence_of(user_id)
     member = await active_membership(user_id)
+    org = await org_of(member)
+    corp_record = body.track and presence["mode"] == "corporate" and member is not None
+    personal_record = body.track and not corp_record and await records_personal(user_id)
     host = await name_of(user_id)
     names = [profiles[u].get("full_name") or "Commit Call user" for u in invitees]
     label = body.title or ("Meeting with " + ", ".join(n.split(" ")[0] for n in names))
-    room = await daily.create_room(record=False, video=body.video)
+    room = await daily.create_room(record=body.track, video=body.video)
     host_call = (await db.insert("calls", {
-        "mode": presence["mode"], "org_id": None, "membership_id": None, "channel": "app",
+        "mode": presence["mode"],
+        "org_id": member["org_id"] if corp_record else None,
+        "membership_id": member["id"] if corp_record else None, "channel": "app",
         "daily_room": room.name, "daily_room_url": room.url, "started_at": now_iso(),
-        "processing": "not_applicable", "user_id": user_id, "direction": "outbound",
+        "processing": "pending" if corp_record or personal_record else "not_applicable",
+        "user_id": user_id, "direction": "outbound",
         "counterpart_name": label[:120], "video": body.video, "group_call": True,
     }))[0]
+    employees = [{"user_id": user_id, "call_id": host_call["id"]}] if is_recorded(host_call) else []
+    work_audio = corp_record
     invited = []
     for uid, name in zip(invitees, names):
         decision, leg = await _ring_app_user(uid, host_call, f"{host} · meeting", user_id, member, room.url)
         if leg:
-            # Meetings aren't recorded: whatever the routing chose, this leg is an ordinary call.
-            await db.update("calls", {"group_call": True, "processing": "not_applicable", "video": body.video,
-                                      "counterpart_name": f"{host} · meeting"}, id=leg["id"])
+            patch = {"group_call": True, "video": body.video, "counterpart_name": label[:120]}
+            if not body.track:
+                patch["processing"] = "not_applicable"
+            await db.update("calls", patch, id=leg["id"])
+            leg.update(patch)
+            if decision is Decision.ring and is_recorded(leg):
+                employees.append({"user_id": uid, "call_id": leg["id"]})
+                work_audio = work_audio or leg["mode"] == "corporate"
         invited.append({"user_id": uid, "name": name, "decision": decision.value})
     if not any(i["decision"] == "ring" for i in invited):
-        await db.update("calls", {"status": "missed", "ended_at": now_iso()}, id=host_call["id"])
+        await db.update("calls", {"status": "missed", "ended_at": now_iso(), "processing": "not_applicable"},
+                        id=host_call["id"])
         raise HTTPException(409, "No one you invited can take a call right now.")
-    return {"call": host_call, "room_url": room.url, "recorded": False, "disclosure": None, "decision": "ring",
-            "token": await daily.token(room.name, user_id=user_id, user_name=host), "invited": invited}
+    disclosure = None
+    if employees:
+        disclosure = ((org["recording_disclosure"] if org.get("announce_recording", True) else None)
+                      if corp_record and org else PERSONAL_DISCLOSURE)
+    if settings.bots_enabled and daily.enabled and employees:
+        await bot_runner.spawn({
+            "call_id": host_call["id"], "room_url": room.url,
+            "token": await daily.token(room.name, user_id="commit-ai-bot", user_name="Commit Call", owner=True),
+            "record": True, "group": True, "employees": employees, "keep_audio": work_audio,
+            "disclosure": disclosure, "timezone": (org or {}).get("timezone", "Africa/Lagos"),
+            "employee_name": host, "client_name": label,
+        })
+    elif not employees and is_recorded(host_call):
+        await db.update("calls", {"processing": "not_applicable"}, id=host_call["id"])
+    return {"call": host_call, "room_url": room.url, "recorded": bool(employees), "disclosure": disclosure,
+            "decision": "ring", "token": await daily.token(room.name, user_id=user_id, user_name=host),
+            "invited": invited}
 
 
 @app.post("/v1/calls/{call_id}/accept")
@@ -1325,6 +1362,159 @@ async def review_call(call_id: str, body: ReviewBody, user_id: str = CurrentUser
     return await call_detail(call_id, user_id)
 
 
+# ============================================ commitments from chats =======
+# Chats are scanned on demand, not per message: the app asks when the user leaves a conversation
+# that has new messages (or taps "Find commitments"). Only messages since this user's last scan
+# are read, a cheap word check skips the AI entirely for chit-chat, and everything found waits in
+# review, so nothing reaches a manager until the user has seen it (or 24 h pass, as for calls).
+CHAT_SCAN_MAX = 200
+_CHAT_PROMISE = re.compile(
+    r"\b(i'?ll|i will|i'?m going to|i am going to|we'?ll|we will|let me|i can|gonna|promise|i'?d send|"
+    r"will (send|call|share|pay|deliver|get|do|bring|finish|check|confirm)|by (mon|tue|wed|thu|fri|sat|sun|"
+    r"tomorrow|tonight|next|end|the|noon|eod|cob)|tomorrow|tonight|deadline|asap|later today|this (week|evening|afternoon))\b",
+    re.IGNORECASE)
+
+
+async def _conversation_for(user_id: str, conversation_id: str) -> tuple[dict, str]:
+    conv = await db.get("conversations", id=conversation_id)
+    if not conv or user_id not in (conv.get("user_a"), conv.get("user_b")):
+        raise HTTPException(404, "conversation not found")
+    return conv, conv["user_b"] if conv["user_a"] == user_id else conv["user_a"]
+
+
+async def _chat_scope(user_id: str, other_id: str) -> dict | None:
+    """Where a chat commitment belongs. Work (the user's company, seen by their manager) only when
+    the user is in Work mode AND the other person is a colleague or one of the company's clients;
+    otherwise it's private to the user, so a chat with a friend never reaches the company."""
+    m = await active_membership(user_id)
+    if not m:
+        return None
+    colleague = any(x["org_id"] == m["org_id"] and x.get("active", True)
+                    for x in await db.select("memberships", user_id=other_id))
+    client = any(c.get("app_user_id") == other_id for c in await db.select("contacts", org_id=m["org_id"]))
+    return m if colleague or client else None
+
+
+async def _chat_commitment(user_id: str, member: dict | None, other_name: str, conv_id: str, **kw) -> dict:
+    row = {"org_id": member["org_id"] if member else None, "membership_id": member["id"] if member else None,
+           "user_id": user_id, "call_id": None, "client_name": other_name, "source": "chat",
+           "conversation_id": conv_id, **{k: v for k, v in kw.items() if v is not None}}
+    return (await db.insert("commitments", row))[0]
+
+
+_scan_locks: dict[tuple[str, str], asyncio.Lock] = defaultdict(asyncio.Lock)
+
+
+async def _save_scan_cursor(user_id: str, conversation_id: str, upto: str, existing: dict | None) -> None:
+    if existing:
+        await db.update("chat_scans", {"scanned_upto": upto}, user_id=user_id, conversation_id=conversation_id)
+    else:
+        await db.insert("chat_scans", {"user_id": user_id, "conversation_id": conversation_id, "scanned_upto": upto})
+
+
+@app.post("/v1/chats/{conversation_id}/scan")
+async def scan_chat(conversation_id: str, user_id: str = CurrentUser):
+    """Find commitments in the messages of this chat that this user hasn't had scanned yet."""
+    _conv, other_id = await _conversation_for(user_id, conversation_id)
+    # One scan per person and chat at a time (leaving the chat while tapping "Find commitments"
+    # must not file the same promise twice).
+    async with _scan_locks[(user_id, conversation_id)]:
+        return await _scan_chat(user_id, conversation_id, other_id)
+
+
+async def _scan_chat(user_id: str, conversation_id: str, other_id: str) -> dict:
+    cursor_row = await db.get("chat_scans", user_id=user_id, conversation_id=conversation_id)
+    since = parse_dt((cursor_row or {}).get("scanned_upto"))
+    recent = await db.select("messages", conversation_id=conversation_id, order="created_at", desc=True,
+                             limit=CHAT_SCAN_MAX)
+    new = sorted((m for m in recent if since is None or (parse_dt(m["created_at"]) or utcnow()) > since),
+                 key=lambda m: m["created_at"])
+    if not new:
+        return {"scanned": 0, "found": [], "used_ai": False}
+    last = new[-1]["created_at"]
+    if not any(_CHAT_PROMISE.search(m.get("body") or "") for m in new):
+        await _save_scan_cursor(user_id, conversation_id, last, cursor_row)
+        return {"scanned": len(new), "found": [], "used_ai": False}   # small talk: no AI call at all
+
+    member = await _chat_scope(user_id, other_id)
+    org = await org_of(member) if member else None
+    tz = (org or {}).get("timezone", "Africa/Lagos")
+    zone = ZoneInfo(tz)
+    t0 = parse_dt(new[0]["created_at"]) or utcnow()
+    segments = [Segment(speaker="employee" if m["sender_id"] == user_id else "client", text=m["body"],
+                        offset_ms=int(((parse_dt(m["created_at"]) or t0) - t0).total_seconds() * 1000)) for m in new]
+    other_name = await name_of(other_id)
+    result = await extract(segments, t0, tz=tz, employee_name=await name_of(user_id), client_name=other_name,
+                           personal=member is None, medium="chat")
+    existing = {(c.get("message_id"), (c.get("title") or "").lower())
+                for c in await db.select("commitments", conversation_id=conversation_id, user_id=user_id)}
+    found = []
+    for c in result.commitments:
+        # The message the quote came from: its own send time anchors "tomorrow", "by Friday"...
+        msg = next((m for m in new if c.quote and _norm_text(c.quote) in _norm_text(m["body"])), None)
+        due_at = c.due_at
+        if msg and c.due_text:
+            resolved = resolve_due(c.due_text, (parse_dt(msg["created_at"]) or t0).astimezone(zone))
+            due_at = resolved.isoformat() if resolved else due_at
+        try:
+            due_at = valid_iso(due_at)
+        except HTTPException:
+            due_at = None
+        key = ((msg or {}).get("id"), c.title[:200].lower())
+        if key in existing:
+            continue
+        existing.add(key)
+        row = await _chat_commitment(
+            user_id, member, other_name, conversation_id, message_id=(msg or {}).get("id"), title=c.title[:200],
+            detail=c.detail, quote=c.quote, due_at=due_at, due_text=c.due_text,
+            category=c.category if c.category in CATEGORIES else "other", priority=c.priority,
+            confidence=max(0.0, min(1.0, float(c.confidence))), owner=c.owner, status="pending_review")
+        await _event(row["id"], None, "created", {"title": row["title"], "source": "chat"})
+        found.append(row)
+    # Only now: if anything above failed, these messages are looked at again next time.
+    await _save_scan_cursor(user_id, conversation_id, last, cursor_row)
+    return {"scanned": len(new), "found": found, "used_ai": True}
+
+
+def _norm_text(s: str) -> str:
+    return re.sub(r"[^a-z0-9 ]+", "", re.sub(r"\s+", " ", (s or "").lower())).strip()
+
+
+class CommitmentIn(BaseModel):
+    """A commitment the user adds by hand, e.g. from a chat message ("Track as commitment")."""
+    title: str = Field(min_length=1, max_length=200)
+    due_at: str | None = None
+    category: Literal["deliverable", "follow_up", "pricing", "meeting", "information", "support", "other"] = "other"
+    owner: Literal["employee", "client"] = "employee"
+    quote: str | None = Field(default=None, max_length=2000)
+    conversation_id: str | None = None
+    message_id: str | None = None
+
+
+@app.post("/v1/commitments")
+async def create_commitment(body: CommitmentIn, user_id: str = CurrentUser):
+    due_at = valid_iso(body.due_at)
+    if body.conversation_id:
+        _conv, other_id = await _conversation_for(user_id, body.conversation_id)
+        if body.message_id:
+            msg = await db.get("messages", id=body.message_id)
+            if not msg or msg["conversation_id"] != body.conversation_id:
+                raise HTTPException(404, "message not found")
+        row = await _chat_commitment(user_id, await _chat_scope(user_id, other_id), await name_of(other_id),
+                                     body.conversation_id, message_id=body.message_id, title=body.title.strip(),
+                                     quote=body.quote, due_at=due_at, category=body.category, owner=body.owner,
+                                     status="open", confirmed_by_employee=True, confidence=1.0)
+    else:
+        m = await active_membership(user_id)
+        row = (await db.insert("commitments", {
+            "org_id": m["org_id"] if m else None, "membership_id": m["id"] if m else None, "user_id": user_id,
+            "title": body.title.strip(), "due_at": due_at, "category": body.category, "owner": body.owner,
+            "quote": body.quote, "source": "manual", "status": "open", "confirmed_by_employee": True,
+            "confidence": 1.0}))[0]
+    await _event(row["id"], user_id, "created", {"manual": True, "source": row.get("source")})
+    return row
+
+
 # ===================================================== PSTN dial-in ========
 @app.post("/webhooks/daily/dialin")
 async def daily_dialin(request: Request):
@@ -1405,6 +1595,12 @@ async def bot_event(call_id: str, ev: BotEvent):
     room_calls = await db.select("calls", daily_room=call["daily_room"])
     if ev.kind == "answered":
         for c in room_calls:
+            if call.get("group_call"):
+                # Meeting: each person's leg goes live when *they* accept; people still ringing,
+                # or who declined, must not be marked as in the meeting.
+                if c["status"] == "active" and not c.get("answered_at"):
+                    await db.update("calls", {"answered_at": now_iso()}, id=c["id"])
+                continue
             await db.update("calls", {"status": "active", "answered_at": now_iso()}, id=c["id"])
     elif ev.kind == "consent_announced":
         for c in room_calls:
@@ -1425,8 +1621,10 @@ async def bot_event(call_id: str, ev: BotEvent):
     elif ev.kind == "ended":
         for c in room_calls:
             if c["status"] in ("ringing", "active"):
-                await db.update("calls", {"status": "completed" if c.get("answered_at") else "missed",
-                                          "ended_at": now_iso()}, id=c["id"])
+                patch = {"status": "completed" if c.get("answered_at") else "missed", "ended_at": now_iso()}
+                if not c.get("answered_at"):
+                    patch["processing"] = "not_applicable"   # never joined: nothing of theirs to transcribe
+                await db.update("calls", patch, id=c["id"])
     return {"ok": True}
 
 
@@ -1434,6 +1632,7 @@ class SegmentIn(BaseModel):
     speaker: Literal["employee", "client", "unknown"]
     text: str
     offset_ms: int
+    speaker_name: str | None = Field(default=None, max_length=120)   # meetings: who said it
 
 
 class BotComplete(BaseModel):
@@ -1444,7 +1643,17 @@ class BotComplete(BaseModel):
 @app.post("/internal/calls/{call_id}/complete", dependencies=[InternalOnly])
 async def bot_complete(call_id: str, body: BotComplete):
     """The bot posts the final transcript for one employee's view of the call; we extract and store."""
-    return await process_transcript(call_id, [Segment(**s.model_dump()) for s in body.segments], body.voicemail)
+    call = await db.get("calls", id=call_id)
+    group = bool((call or {}).get("group_call"))
+    if group and call and not call.get("answered_at"):
+        # Someone invited to a meeting who never joined gets nothing from it.
+        raise HTTPException(409, "this person never joined the meeting")
+    # In a meeting several people are "the other side": keep who said each line, so the AI can
+    # tell Tunde's promise from Bisi's.
+    segments = [Segment(speaker=s.speaker, offset_ms=s.offset_ms,
+                        text=f"[{s.speaker_name}] {s.text}" if group and s.speaker == "client" and s.speaker_name else s.text)
+                for s in body.segments]
+    return await process_transcript(call_id, segments, body.voicemail)
 
 
 async def process_transcript(call_id: str, segments: list[Segment], voicemail: bool = False) -> dict:
@@ -1462,7 +1671,9 @@ async def process_transcript(call_id: str, segments: list[Segment], voicemail: b
         result = await extract(segments, parse_dt(call.get("answered_at") or call["started_at"]),
                                tz=org.get("timezone", "Africa/Lagos"),
                                employee_name=await name_of(call["user_id"]),
-                               client_name=call.get("counterpart_name") or "the client",
+                               client_name=("the other people in the meeting" if call.get("group_call")
+                                            else call.get("counterpart_name") or "the client"),
+                               medium="meeting" if call.get("group_call") else "call",
                                flags=[int(f) for f in (call.get("flags") or [])],
                                voicemail=voicemail, personal=call.get("mode") == "personal")
     except Exception:
@@ -1511,6 +1722,7 @@ async def _new_commitment(call: dict, *, title: str, status: str, confirmed: boo
         "user_id": call["user_id"],
         "contact_id": call.get("contact_id"), "client_name": (contact or {}).get("company") or call.get("counterpart_name"),
         "title": title, "status": status, "confirmed_by_employee": confirmed,
+        "source": "meeting" if call.get("group_call") else "call",
         "owner": kw.pop("owner", "employee"), **{k: v for k, v in kw.items() if v is not None},
     }
     return (await db.insert("commitments", row))[0]
@@ -1593,7 +1805,15 @@ async def update_commitment(cid: str, body: CommitmentPatch, user_id: str = Curr
         patch["due_at"] = valid_iso(body.due_at)
     if body.status == "fulfilled":
         patch["completed_at"] = now_iso()
-    if body.status and body.status != row["status"]:
+    if row["status"] == "pending_review" and body.status == "open":
+        # Confirmed from the commitment itself (chat findings have no call review screen). Only
+        # the person it belongs to confirms it as theirs; a manager publishing it doesn't.
+        owner_user = row.get("user_id") or ((await db.get("memberships", id=row.get("membership_id")) or {})
+                                            .get("user_id") if row.get("membership_id") else None)
+        if owner_user == user_id:
+            patch["confirmed_by_employee"] = True
+        await _event(cid, user_id, "confirmed", {"by_manager": owner_user != user_id})
+    elif body.status and body.status != row["status"]:
         await _event(cid, user_id, "status_changed", {"from": row["status"], "to": body.status, "note": body.note})
     if body.due_at and body.due_at != row.get("due_at"):
         await _event(cid, user_id, "due_changed", {"from": row.get("due_at"), "to": body.due_at})

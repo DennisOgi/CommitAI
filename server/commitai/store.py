@@ -117,7 +117,7 @@ class MemoryStore(Store):
 
 class SupabaseStore(Store):
     PAGE = 1000
-    _KEY = {"presence": "user_id"}         # tables whose primary key isn't "id"
+    _KEY = {"presence": "user_id", "chat_scans": "user_id"}   # tables whose primary key isn't "id"
 
     def __init__(self, url: str, service_key: str) -> None:
         self._http = httpx.AsyncClient(

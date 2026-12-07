@@ -39,12 +39,34 @@ class ApiBackend extends Backend {
 
   Future<dynamic> _req(String method, String path,
       {Object? body, Map<String, String>? query, Duration timeout = const Duration(seconds: 20)}) async {
-    final cacheKey = query == null || query.isEmpty ? path : '$path?${Uri(queryParameters: query).query}';
+    final cachePath = query == null || query.isEmpty ? path : '$path?${Uri(queryParameters: query).query}';
+    final cacheKey = method == 'GET' ? _cache.keyFor(cachePath) : null;
     if (method == 'GET' && Zone.current[_cacheOnly] == true) {
       final saved = await _cache.read(cacheKey);
       if (saved == null) throw _CacheMiss();
       return saved;
     }
+    try {
+      final result = await _send(method, path, body: body, query: query, timeout: timeout);
+      online.value = true;
+      if (method == 'GET') _cache.write(cacheKey, result);
+      return result;
+    } on ApiException catch (e) {
+      if (e.status != 0) {
+        online.value = true; // the server answered, just not with what we wanted
+        rethrow;
+      }
+      online.value = false;
+      // No connection: a read is answered from the copy saved on the phone, like a
+      // messaging app showing your chats offline. Changes still fail (and say so).
+      final saved = method == 'GET' ? await _cache.read(cacheKey) : null;
+      if (saved != null) return saved;
+      rethrow;
+    }
+  }
+
+  Future<dynamic> _send(String method, String path,
+      {Object? body, Map<String, String>? query, required Duration timeout}) async {
     final uri = Uri.parse('$baseUrl$path').replace(queryParameters: query);
     final headers = {'Authorization': 'Bearer ${await token()}', 'Content-Type': 'application/json'};
     final req = http.Request(method, uri)..headers.addAll(headers);
@@ -53,9 +75,9 @@ class ApiBackend extends Backend {
     try {
       res = await http.Response.fromStream(await _http.send(req).timeout(timeout));
     } on TimeoutException {
-      throw ApiException(0, 'The server took too long to respond. Check your connection.');
+      throw ApiException(0, offlineMessage);
     } on http.ClientException {
-      throw ApiException(0, "Can't reach the Commit Call server. If your internet is working, the server may be down; try again in a moment.");
+      throw ApiException(0, offlineMessage);
     }
     dynamic decoded;
     try {
@@ -72,7 +94,6 @@ class ApiBackend extends Backend {
               : 'Request failed (${res.statusCode})';
       throw ApiException(res.statusCode, message);
     }
-    if (method == 'GET') _cache.write(cacheKey, decoded);
     return decoded;
   }
 
@@ -211,6 +232,30 @@ class ApiBackend extends Backend {
   @override
   Future<CallStart> startMeeting(List<String> userIds, {bool video = false}) async =>
       CallStart.fromJson(await _req('POST', '/v1/meetings', body: {'user_ids': userIds, 'video': video}));
+
+  @override
+  Future<List<Commitment>> scanChat(String conversationId) async {
+    final j = await _req('POST', '/v1/chats/$conversationId/scan', timeout: const Duration(seconds: 60));
+    return [for (final c in (j['found'] as List)) Commitment.fromJson(c)];
+  }
+
+  @override
+  Future<Commitment> addCommitment({
+    required String title,
+    DateTime? dueAt,
+    bool theirs = false,
+    String? quote,
+    String? conversationId,
+    String? messageId,
+  }) async =>
+      Commitment.fromJson(await _req('POST', '/v1/commitments', body: {
+        'title': title,
+        if (dueAt != null) 'due_at': dueAt.toUtc().toIso8601String(),
+        'owner': theirs ? 'client' : 'employee',
+        if (quote != null) 'quote': quote,
+        if (conversationId != null) 'conversation_id': conversationId,
+        if (messageId != null) 'message_id': messageId,
+      }));
 
   @override
   Future<void> updateCommitmentPriority(String id, String priority) =>

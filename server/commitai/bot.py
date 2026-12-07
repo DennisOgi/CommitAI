@@ -63,7 +63,9 @@ class CallBot:
         self.employees: dict[str, str] = {e["user_id"]: e["call_id"] for e in cfg.get("employees", [])}
         self.participants: dict[str, str | None] = {}     # present now: participant id → app user id (None for PSTN legs)
         self.ever: dict[str, str | None] = {}             # everyone seen, so speaker labels survive hang-ups
-        self.segments: list[tuple[str, str, int]] = []    # (participant id, text, offset ms)
+        self.names: dict[str, str] = {}                   # participant id → display name (meetings)
+        self.group: bool = bool(cfg.get("group"))         # a meeting: it goes on while 2+ people remain
+        self.segments: list[tuple[str, str, int, frozenset]] = []   # (participant id, text, offset ms, app users present)
         self.t0: float | None = None
         self.answered = False
         self.announced = False
@@ -123,16 +125,26 @@ class CallBot:
             info = participant.get("info", {})
             self.participants[participant["id"]] = info.get("userId")
             self.ever[participant["id"]] = info.get("userId")
+            if info.get("userName"):
+                self.names[participant["id"]] = info["userName"]
             # Daily (via Pipecat) transcribes only participants on an explicit allow-list;
             # without this, recorded calls produce no transcript at all.
             if self.transcribe and info.get("userId") != BOT_USER_ID:
                 await transport.capture_participant_transcription(participant["id"])
+            if self.group and self.announced and info.get("userId") != BOT_USER_ID and self.cfg.get("disclosure"):
+                # Someone joined a recorded meeting late: they must hear the notice too.
+                asyncio.ensure_future(self._late_notice())
             await self._maybe_connected()
 
         @t.event_handler("on_participant_left")
         async def on_participant_left(_transport, participant, _reason):
             self.participants.pop(participant["id"], None)
             humans_left = [uid for uid in self.participants.values() if uid != BOT_USER_ID]
+            if self.group:
+                # A meeting carries on when one person leaves; it's over when fewer than two remain.
+                if len(humans_left) < (2 if self.answered else 1):
+                    await self.finish()
+                return
             if self.answered or self.voicemail_greeting or not humans_left:
                 # A 1:1 call is over when either side hangs up; and a room nobody is in any more
                 # (e.g. the other side never connected) must not keep a bot recording it.
@@ -168,6 +180,11 @@ class CallBot:
         @t.event_handler("on_transcription_message")
         async def on_transcription_message(_transport, message):
             await self._on_transcript(message)
+
+    async def _late_notice(self) -> None:
+        await asyncio.sleep(ANNOUNCE_DELAY_S)
+        if not self.finished:
+            await self._say(self.cfg["disclosure"])
 
     async def _connect_timeout(self) -> None:
         if not self.answered and not self.voicemail_greeting and not self.finished:
@@ -217,7 +234,9 @@ class CallBot:
         if raw and not raw.get("is_final", True):
             return
         offset = int((time.monotonic() - (self.t0 or time.monotonic())) * 1000)
-        self.segments.append((pid, text, offset))
+        # Who was in the room when this was said: in a meeting, each person only gets the lines
+        # spoken while they were there.
+        self.segments.append((pid, text, offset, frozenset(u for u in self.participants.values() if u)))
 
         # Live captions for every employee on the call, labelled from their point of view.
         speaker_uid = self.ever.get(pid)
@@ -270,8 +289,14 @@ class CallBot:
             await self._post_event("ended")
             if self.record or self.voicemail_greeting:
                 for employee_uid, call_id in self.employees.items():
+                    if self.group and employee_uid not in self.ever.values():
+                        continue   # invited to the meeting but never joined: nothing of theirs to send
                     segments = [{"speaker": "employee" if self.ever.get(pid) == employee_uid else "client",
-                                 "text": text, "offset_ms": off} for pid, text, off in self.segments]
+                                 "speaker_name": self.names.get(pid),
+                                 "text": text, "offset_ms": off} for pid, text, off, present in self.segments
+                                if not self.group or employee_uid in present]
+                    if self.group and not segments:
+                        continue
                     r = await self.api.post(f"/internal/calls/{call_id}/complete",
                                             json={"segments": segments, "voicemail": bool(self.voicemail_greeting)})
                     logger.info(f"posted transcript for {call_id}: {r.status_code}")

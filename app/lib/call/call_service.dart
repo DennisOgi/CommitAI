@@ -50,16 +50,29 @@ class CallService {
     await _call('stopRing');
   }
 
-  /// Outgoing call: the "ring ring" the caller hears until the other side answers.
+  static bool _calling = false;
+
+  /// Outgoing call, stage 1 ("Calling…"): a soft pulse from the moment the call is placed, so the
+  /// caller hears that it's going through even before the other phone rings.
+  static Future<void> calling() async {
+    if (_calling || _ringback) return;
+    _calling = true;
+    await _call('calling');
+  }
+
+  /// Outgoing call, stage 2 ("Ringing…"): the "ring ring" the caller hears until the other side answers.
   static Future<void> ringback() async {
     if (_ringback) return;
     _ringback = true;
+    _calling = false; // the native side swaps the pulse for the ringback
     await _call('ringback');
   }
 
+  /// Stops whichever outgoing sound is playing.
   static Future<void> stopRingback() async {
-    if (!_ringback) return;
+    if (!_ringback && !_calling) return;
     _ringback = false;
+    _calling = false;
     await _call('stopRingback');
   }
 }

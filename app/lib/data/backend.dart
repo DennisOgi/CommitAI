@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 import '../models/models.dart';
 
 /// An incoming call surfaced to the UI (from FCM push, or the demo simulator).
@@ -29,7 +31,12 @@ class IncomingCall {
 typedef CorporateLoginResult = ({String corpSession, Session session, List<HeldCall> held});
 typedef AcceptResult = ({String roomUrl, String token, bool recorded, String? disclosure});
 
+/// Shown when the phone can't reach the server (no data / Wi-Fi, or the server is down).
+const offlineMessage = "You're offline. This needs an internet connection; your saved data is still here.";
+
 abstract class Backend {
+  /// False while the server can't be reached. Reads then come from the copy saved on the phone.
+  final ValueNotifier<bool> online = ValueNotifier(true);
   /// Runs [load] answering every request from the copy saved on the phone (no network).
   /// Null when anything it needs isn't saved yet. Lets screens show instantly.
   Future<T?> cachedOnly<T>(Future<T> Function(Backend b) load) async => null;
@@ -79,6 +86,21 @@ abstract class Backend {
   /// Start a meeting with up to 5 people on Commit Call (voice or video).
   Future<CallStart> startMeeting(List<String> userIds, {bool video = false}) async =>
       throw UnsupportedError('Meetings need a Commit Call account.');
+
+  /// Look for commitments in the messages of a chat not scanned yet. Returns what was found
+  /// (waiting for review). Cheap to call: chit-chat never reaches the AI.
+  Future<List<Commitment>> scanChat(String conversationId) async => const [];
+
+  /// Track a commitment by hand, e.g. from a chat message. Goes straight to open (no review).
+  Future<Commitment> addCommitment({
+    required String title,
+    DateTime? dueAt,
+    bool theirs = false,
+    String? quote,
+    String? conversationId,
+    String? messageId,
+  }) async =>
+      throw UnsupportedError('Not available in the demo.');
 
   /// How hard the app reminds about a commitment: "low" | "medium" | "high".
   Future<void> updateCommitmentPriority(String id, String priority) async {}
