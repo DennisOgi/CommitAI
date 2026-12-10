@@ -44,7 +44,7 @@ class Pusher:
         return self._creds.token
 
     async def send(self, tokens: list[str], *, data: dict[str, str], title: str | None = None,
-                   body: str | None = None, high_priority: bool = False) -> None:
+                   body: str | None = None, high_priority: bool = False, tag: str | None = None) -> None:
         outbox.append({"tokens": tokens, "data": data, "title": title, "body": body})
         access = await self._access_token()
         if not access:
@@ -58,6 +58,8 @@ class Pusher:
                                            "apns": {"headers": {"apns-priority": "10" if high_priority else "5"}}}
                 if title:
                     message["notification"] = {"title": title, "body": body or ""}
+                    if tag:   # a newer message from the same chat replaces the older alert
+                        message["android"]["notification"] = {"tag": tag}
                 r = await http.post(url, json={"message": message},
                                     headers={"Authorization": f"Bearer {access}"})
                 if r.status_code >= 400:

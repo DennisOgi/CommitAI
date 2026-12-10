@@ -42,11 +42,19 @@ class _CommitAppState extends State<CommitApp> with WidgetsBindingObserver {
       }
       if (!payload.startsWith('chat:')) return;
       final parts = payload.substring(5).split('|');
-      if (parts.length < 3 || state.chat == null) return;
-      navigatorKey.currentState?.push(MaterialPageRoute(
-          builder: (_) => ChatScreen(conversationId: parts[0], otherId: parts[1], otherName: parts.sublist(2).join('|'))));
+      if (parts.length < 3) return;
+      _openChat(parts[0], parts[1], parts.sublist(2).join('|'));
     };
     state.addListener(_onState);
+  }
+
+  /// Opened from a message notification: wait (briefly) for sign-in and chat to be ready.
+  Future<void> _openChat(String conv, String otherId, String name) async {
+    for (var i = 0; i < 30 && (state.chat == null || navigatorKey.currentState == null); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    if (state.chat == null) return;
+    navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => ChatScreen(conversationId: conv, otherId: otherId, otherName: name)));
   }
 
   void _onState() {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:firebase_core/firebase_core.dart';
@@ -8,6 +9,7 @@ import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 import '../core/config.dart';
 import '../data/backend.dart';
 import '../models/models.dart';
+import 'reminder_service.dart';
 
 /// Incoming calls arrive as data-only FCM pushes from the server:
 ///   {type: incoming_call, call_id, caller_name, mode, recorded, room_url}
@@ -25,7 +27,12 @@ class PushService {
 
     FirebaseMessaging.onMessage.listen((m) {
       if (m.data['type'] == 'incoming_call') backend.incoming.add(_toIncoming(m.data));
+      // Chat messages in the foreground arrive through the live connection instead.
     });
+    // A tapped chat notification (app in the background, or opened from it) opens that chat.
+    FirebaseMessaging.onMessageOpenedApp.listen(_openChat);
+    final launched = await fm.getInitialMessage();
+    if (launched != null) unawaited(_openChat(launched));
 
     FlutterCallkitIncoming.onEvent.listen((event) async {
       if (event == null) return;
@@ -41,6 +48,17 @@ class PushService {
           break;
       }
     });
+  }
+
+  static Future<void> _openChat(RemoteMessage m) async {
+    final d = m.data;
+    if (d['type'] != 'chat_message' || d['conversation_id'] == null) return;
+    // On a cold start the chat connection may still be starting: give it a moment.
+    for (var i = 0; i < 20 && ReminderService.onTap == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    ReminderService.onTap?.call('chat:${d['conversation_id']}|${d['sender_id'] ?? ''}|${d['sender_name'] ?? 'Chat'}', null);
   }
 
   static IncomingCall _toIncoming(Map<String, dynamic> d, {bool autoAccept = false}) => IncomingCall(

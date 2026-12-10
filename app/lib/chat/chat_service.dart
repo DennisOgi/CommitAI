@@ -103,9 +103,13 @@ String _uuid() {
 ///   retries, and a resend can never duplicate (each message carries its own client id).
 /// * When the app comes back from the background (or the connection drops) it catches up.
 class ChatService extends ChangeNotifier with WidgetsBindingObserver {
-  ChatService(this.myId, {this.onIncoming});
+  ChatService(this.myId, {this.onIncoming, this.onSent});
 
   final String myId;
+
+  /// A message of mine was saved: tell the server, so the other phone gets a notification even
+  /// when Commit Call is closed there.
+  final void Function(String conversationId, String messageId)? onSent;
 
   /// A message from someone else arrived while its chat isn't on screen (for a notification).
   final void Function(ChatSummary chat, ChatMessage message)? onIncoming;
@@ -347,6 +351,8 @@ class ChatService extends ChangeNotifier with WidgetsBindingObserver {
           .maybeSingle();
       if (row != null) {
         _merge(m.conversationId, [ChatMessage.fromRow(row)]);
+        final id = row['id'] as String?;
+        if (id != null) onSent?.call(m.conversationId, id);
       } else {
         // Already saved by an earlier attempt: pick it up from the server.
         final again = await _db.from('messages').select().eq('sender_id', myId).eq('client_id', m.clientId).maybeSingle();

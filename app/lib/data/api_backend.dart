@@ -205,6 +205,10 @@ class ApiBackend extends Backend {
       Dashboard.fromJson(await _req('GET', '/v1/dashboard', query: {'days': '$days'}));
 
   @override
+  Future<void> notifyChat(String conversationId, String messageId) =>
+      _req('POST', '/v1/chats/$conversationId/notify', body: {'message_id': messageId});
+
+  @override
   Future<void> registerDevice(String platform, String? pushToken) =>
       _req('POST', '/v1/devices', body: {'platform': platform, 'push_token': pushToken});
 
@@ -247,6 +251,7 @@ class ApiBackend extends Backend {
     String? quote,
     String? conversationId,
     String? messageId,
+    String? clientName,
   }) async =>
       Commitment.fromJson(await _req('POST', '/v1/commitments', body: {
         'title': title,
@@ -255,6 +260,7 @@ class ApiBackend extends Backend {
         if (quote != null) 'quote': quote,
         if (conversationId != null) 'conversation_id': conversationId,
         if (messageId != null) 'message_id': messageId,
+        if (clientName != null) 'client_name': clientName,
       }));
 
   @override

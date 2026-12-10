@@ -80,6 +80,9 @@ abstract class Backend {
 
   Future<void> registerDevice(String platform, String? pushToken);
 
+  /// A chat message I just sent: push it to the other person's phones.
+  Future<void> notifyChat(String conversationId, String messageId) async {}
+
   /// The employee flagged a moment of a live work call as a commitment.
   Future<void> flagMoment(String callId, int offsetMs) async {}
 
@@ -99,6 +102,7 @@ abstract class Backend {
     String? quote,
     String? conversationId,
     String? messageId,
+    String? clientName,
   }) async =>
       throw UnsupportedError('Not available in the demo.');
 

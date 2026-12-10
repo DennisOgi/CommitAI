@@ -30,7 +30,7 @@ enum _Source {
 
 class _CommitmentsScreenState extends State<CommitmentsScreen> {
   bool _done = false;
-  final Set<_Source> _on = {_Source.calls}; // calls first; chats and meetings are a tap away
+  _Source _src = _Source.calls; // one source at a time; Calls first
 
   static _Source _sourceOf(Commitment c) => switch (c.source) {
         'chat' => _Source.chats,
@@ -38,33 +38,46 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
         _ => _Source.calls,
       };
 
-  /// [waiting]: open items per source, shown as a badge on the sources that are switched off.
+  /// Calls · Chats · Meetings: pick one. [waiting] (open items per source) shows on each, so
+  /// nothing is missed in the sources you're not looking at.
   Widget _filters(BuildContext context, Map<_Source, int> waiting) {
     final accent = Theme.of(context).colorScheme.primary;
-    return Row(mainAxisSize: MainAxisSize.min, children: [
+    final onAccent = Theme.of(context).colorScheme.onPrimary;
+    return Row(children: [
       for (final s in _Source.values)
-        Padding(
-          padding: const EdgeInsets.only(left: 4),
-          child: Tooltip(
-            message: '${_on.contains(s) ? 'Hide' : 'Show'} ${s.label.toLowerCase()}',
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              onTap: () => setState(() => _on.contains(s) ? _on.remove(s) : _on.add(s)),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: _on.contains(s) ? accent.withValues(alpha: .18) : Colors.transparent,
-                  border: Border.all(color: _on.contains(s) ? accent : AppColors.outline),
-                ),
-                child: Badge(
-                  isLabelVisible: !_on.contains(s) && (waiting[s] ?? 0) > 0,
-                  label: Text('${waiting[s] ?? 0}'),
-                  backgroundColor: accent,
-                  textColor: Theme.of(context).colorScheme.onPrimary,
-                  child: Icon(s.icon, size: 18, color: _on.contains(s) ? accent : AppColors.textFaint),
+        Expanded(
+          child: Padding(
+            padding: EdgeInsets.only(right: s == _Source.values.last ? 0 : 8),
+            child: Material(
+              color: s == _src ? accent : AppColors.surface,
+              shape: StadiumBorder(side: BorderSide(color: s == _src ? accent : AppColors.outline)),
+              child: InkWell(
+                customBorder: const StadiumBorder(),
+                onTap: () => setState(() => _src = s),
+                child: SizedBox(
+                  height: 40,
+                  child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    Icon(s.icon, size: 17, color: s == _src ? onAccent : AppColors.textDim),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(s.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: s == _src ? onAccent : AppColors.text)),
+                    ),
+                    if ((waiting[s] ?? 0) > 0) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: s == _src ? onAccent.withValues(alpha: .2) : accent.withValues(alpha: .18),
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                        child: Text('${waiting[s]}',
+                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: s == _src ? onAccent : accent)),
+                      ),
+                    ],
+                  ]),
                 ),
               ),
             ),
@@ -80,9 +93,8 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
       load: (b) => b.commitments(team: forMember, memberId: widget.memberId),
       builder: (context, everything, reload) {
         // Where each commitment came from; hand-added ones count with calls.
-        bool shown(Commitment c) => forMember || _on.contains(_sourceOf(c));
+        bool shown(Commitment c) => forMember || _sourceOf(c) == _src;
         final all = everything.where(shown).toList();
-        final anyTracked = forMember || _on.isNotEmpty;
         final now = DateTime.now();
         final endOfToday = DateTime(now.year, now.month, now.day, 23, 59);
         final mine = all.where((c) => !c.byClient).toList();
@@ -131,13 +143,6 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
                       child: Text('Commitments', maxLines: 1, softWrap: false, style: AppType.display(28, weight: FontWeight.w600)),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  _filters(context, {
-                    for (final s in _Source.values)
-                      s: everything
-                          .where((c) => _sourceOf(c) == s && (c.isLive || c.status == CommitmentStatus.pendingReview))
-                          .length,
-                  }),
                   Padding(
                     padding: const EdgeInsets.only(left: 4),
                     child: IconButton(
@@ -152,13 +157,15 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
                   ),
                 ]),
               ),
-            if (!forMember && _on.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(24),
-                child: Text('Turn on a source above to see its commitments.',
-                    textAlign: TextAlign.center, style: TextStyle(color: AppColors.textDim)),
+            if (!forMember)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: _filters(context, {
+                  for (final s in _Source.values)
+                    s: everything.where((c) => _sourceOf(c) == s && (c.isLive || c.status == CommitmentStatus.pendingReview)).length,
+                }),
               ),
-            if (anyTracked) ...[
+            ...[
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
@@ -202,11 +209,17 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
                     ),
                 ],
               if (groups.every((g) => g.$2.isEmpty))
-                const EmptyState(
-                  icon: Icons.handshake_rounded,
-                  title: 'Nothing here',
-                  body: 'Commitments from your calls, meetings and chats land here automatically. '
-                      'In a chat, long-press a message to track one yourself.',
+                EmptyState(
+                  icon: forMember ? Icons.handshake_rounded : _src.icon,
+                  title: forMember ? 'Nothing here' : 'No ${_src.label.toLowerCase()} commitments ${_done ? 'closed yet' : 'open'}',
+                  body: forMember
+                      ? 'Commitments from calls, meetings and chats land here automatically.'
+                      : switch (_src) {
+                          _Source.calls => 'Promises made on recorded calls land here automatically after you review them.',
+                          _Source.chats => 'Promises in your chats are found when you leave a chat, or tap ⋮ › Find commitments. '
+                              'You can also long-press any message to track it.',
+                          _Source.meetings => 'Promises made in recorded meetings land here, each from your own point of view.',
+                        },
                 ),
             ],
           ]),

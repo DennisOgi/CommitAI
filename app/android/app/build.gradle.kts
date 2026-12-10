@@ -73,4 +73,6 @@ dependencies {
     // Avoids a known desugaring crash on Android 12L+ (see flutter_local_notifications README).
     implementation("androidx.window:window:1.0.0")
     implementation("androidx.window:window-java:1.0.0")
+    // Caller ID and after-call notifications.
+    implementation("androidx.core:core:1.13.1")
 }

@@ -222,3 +222,26 @@ def test_recents_list_who_was_in_a_meeting(c):
     mine = c.get(f"/v1/calls/{chidi}", headers=H(CHIDI)).json()["call"]
     assert [p["user_id"] for p in mine["participants"]][0] == TUNDE and KEMI in {p["user_id"] for p in mine["participants"]}
     c.post(f"/v1/calls/{host}/end", headers=H(TUNDE))
+
+
+def test_a_commitment_noted_after_a_phone_call_names_who_it_was_with(c):
+    r = c.post("/v1/commitments", headers=H(ADA), json={
+        "title": "Send the revised quote", "client_name": "Bello Foods", "quote": "Noted after a phone call with Bello Foods"})
+    assert r.status_code == 200, r.text
+    row = r.json()
+    assert row["client_name"] == "Bello Foods" and row["source"] == "manual" and row["status"] == "open"
+
+
+def test_a_chat_message_reaches_the_other_phone_once(c):
+    from commitai.push import outbox
+    _run(api.db.insert("devices", {"id": str(uuid.uuid4()), "user_id": CHIDI, "platform": "android", "push_token": "tok-chidi"}))
+    conv = make_chat(ADA, CHIDI)
+    msg = say(conv, ADA, "Running 10 minutes late", 59)
+    r = c.post(f"/v1/chats/{conv}/notify", headers=H(ADA), json={"message_id": msg})
+    assert r.status_code == 200 and r.json()["pushed"] is True
+    pushed = [m for m in outbox if (m.get("data") or {}).get("conversation_id") == conv]
+    assert len(pushed) == 1 and pushed[0]["body"] == "Running 10 minutes late" and "tok-chidi" in pushed[0]["tokens"]
+    assert c.post(f"/v1/chats/{conv}/notify", headers=H(ADA), json={"message_id": msg}).json()["pushed"] is False
+    # Only the sender can ask, and only for their own message.
+    assert c.post(f"/v1/chats/{conv}/notify", headers=H(CHIDI), json={"message_id": msg}).status_code == 404
+    assert c.post(f"/v1/chats/{conv}/notify", headers=H(TUNDE), json={"message_id": msg}).status_code == 404

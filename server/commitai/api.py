@@ -1479,6 +1479,42 @@ async def _save_scan_cursor(user_id: str, conversation_id: str, upto: str, exist
         await db.insert("chat_scans", {"user_id": user_id, "conversation_id": conversation_id, "scanned_upto": upto})
 
 
+class ChatNotifyIn(BaseModel):
+    message_id: str = Field(min_length=1, max_length=64)
+
+
+_chat_notified: dict[str, float] = {}   # message id → when it was pushed (a resend never pushes twice)
+
+
+@app.post("/v1/chats/{conversation_id}/notify")
+async def notify_chat(conversation_id: str, body: ChatNotifyIn, user_id: str = CurrentUser):
+    """The sender's app calls this right after a message is saved, so the other person's phone
+    shows it even when Commit Call is closed. Only the message's own sender can ask, once per
+    message, for a message sent in the last few minutes."""
+    _conv, other_id = await _conversation_for(user_id, conversation_id)
+    msg = await db.get("messages", id=body.message_id)
+    if not msg or msg["conversation_id"] != conversation_id or msg["sender_id"] != user_id:
+        raise HTTPException(404, "message not found")
+    sent = parse_dt(msg.get("created_at")) or utcnow()
+    if (utcnow() - sent).total_seconds() > 600 or body.message_id in _chat_notified:
+        return {"pushed": False}
+    now = time.monotonic()
+    for k in [k for k, t in _chat_notified.items() if now - t > 900]:
+        _chat_notified.pop(k, None)
+    _chat_notified[body.message_id] = now
+    if await db.select("chat_blocks", blocker=other_id, blocked=user_id):
+        return {"pushed": False}   # blocked: the message is kept from them, so is the alert
+    tokens = await device_tokens(other_id)
+    if not tokens:
+        return {"pushed": False}
+    text = (msg.get("body") or "").strip()
+    await pusher.send(tokens, title=await name_of(user_id), body=text[:140] + ("…" if len(text) > 140 else ""),
+                      tag=f"chat-{conversation_id}", data={
+                          "type": "chat_message", "conversation_id": conversation_id,
+                          "sender_id": user_id, "sender_name": await name_of(user_id)})
+    return {"pushed": True}
+
+
 @app.post("/v1/chats/{conversation_id}/scan")
 async def scan_chat(conversation_id: str, user_id: str = CurrentUser):
     """Find commitments in the messages of this chat that this user hasn't had scanned yet."""
@@ -1556,6 +1592,8 @@ class CommitmentIn(BaseModel):
     quote: str | None = Field(default=None, max_length=2000)
     conversation_id: str | None = None
     message_id: str | None = None
+    # Who it's with, for one added after an ordinary phone call ("Bello Foods").
+    client_name: str | None = Field(default=None, max_length=120)
 
 
 @app.post("/v1/commitments")
@@ -1577,7 +1615,7 @@ async def create_commitment(body: CommitmentIn, user_id: str = CurrentUser):
             "org_id": m["org_id"] if m else None, "membership_id": m["id"] if m else None, "user_id": user_id,
             "title": body.title.strip(), "due_at": due_at, "category": body.category, "owner": body.owner,
             "quote": body.quote, "source": "manual", "status": "open", "confirmed_by_employee": True,
-            "confidence": 1.0}))[0]
+            "client_name": (body.client_name or "").strip() or None, "confidence": 1.0}))[0]
     await _event(row["id"], user_id, "created", {"manual": True, "source": row.get("source")})
     return row
 

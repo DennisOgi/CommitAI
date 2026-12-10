@@ -19,6 +19,7 @@ import '../data/backend.dart';
 import '../data/demo_backend.dart';
 import '../models/models.dart';
 import '../services/contact_sync.dart';
+import '../services/phone_link.dart';
 import '../services/reminder_service.dart';
 
 enum AuthStatus { loading, signedOut, offline, onboarding, ready }
@@ -332,7 +333,7 @@ class AppState extends ChangeNotifier {
       final c = ChatService(session!.profile.id, onIncoming: (summary, m) {
         unawaited(ReminderService.instance
             .showMessage(conversationId: summary.id, otherId: summary.otherId, from: summary.otherName, text: m.body));
-      });
+      }, onSent: (conv, id) => unawaited(b.notifyChat(conv, id).catchError((_) {})));
       chat = c;
       unawaited(c.start());
     }
@@ -488,6 +489,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    unawaited(PhoneLink.instance.disable()); // caller ID and Contacts rows belong to this account
     if (corporate) await backend?.setMode(AppMode.personal).catchError((_) => <HeldCall>[]);
     await ReminderService.instance.clear();
     await backend?.clearCache();

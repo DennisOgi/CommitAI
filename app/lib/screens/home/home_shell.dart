@@ -14,6 +14,9 @@ import '../chat/chats_screen.dart';
 import '../team/company_screens.dart';
 import '../team/dashboard_screen.dart';
 import 'contacts_screen.dart';
+import '../../services/phone_link.dart';
+import '../call/call_actions.dart';
+import '../commitments/quick_commitment_sheet.dart';
 import 'person_sheet.dart';
 import 'recents_screen.dart';
 
@@ -52,7 +55,43 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     _app?.notice.removeListener(_showNotice);
+    _app?.removeListener(_modeChanged);
+    PhoneLink.instance.actions.removeListener(_phoneAction);
     super.dispose();
+  }
+
+  // ---- The phone's own phone app (caller ID, after-call notes, Contacts rows) ----
+  AppMode? _linkedMode;
+
+  /// The phone's directory follows the mode: Work mode shows clients, Personal shows contacts.
+  void _modeChanged() {
+    final app = _app;
+    if (app == null || app.backend == null || app.isDemo || app.mode == _linkedMode) return;
+    _linkedMode = app.mode;
+    PhoneLink.instance.refresh(app.backend!, work: app.corporate);
+  }
+
+  void _phoneAction() {
+    final a = PhoneLink.instance.actions.value;
+    if (a == null) return;
+    PhoneLink.instance.actions.value = null;
+    _handlePhoneAction(a);
+  }
+
+  Future<void> _handlePhoneAction(PhoneLinkAction a) async {
+    if (!mounted) return;
+    switch (a.kind) {
+      case 'call' when a.userId != null:
+        await placeCall(context, name: a.name, calleeUserId: a.userId, video: a.video);
+      case 'after_call':
+        final saved = await showQuickCommitmentSheet(context, withName: a.name.isEmpty ? 'your contact' : a.name);
+        if (saved == true && mounted) {
+          toast(context, 'Saved. You’ll be reminded before it’s due.', icon: Icons.check_rounded);
+          _app?.refresh();
+        }
+      case 'person':
+        await showPersonSheet(context, name: a.name, phone: a.phone.isEmpty ? null : a.phone);
+    }
   }
 
   @override
@@ -62,6 +101,14 @@ class _HomeShellState extends State<HomeShell> {
       if (!mounted) return;
       final app = AppScope.read(context);
       _app = app..notice.addListener(_showNotice);
+      app.addListener(_modeChanged);
+      _modeChanged();
+      PhoneLink.instance
+        ..listen()
+        ..actions.addListener(_phoneAction);
+      PhoneLink.instance.takePending().then((a) {
+        if (a != null) _handlePhoneAction(a);
+      });
       if (app.pendingWorkSetup) {
         app.pendingWorkSetup = false;
         _switch(AppMode.corporate);
@@ -248,6 +295,7 @@ class _HomeShellState extends State<HomeShell> {
                 },
               ),
             ),
+            if (PhoneLink.instance.supported && !app.isDemo) const _PhoneLinkTile(),
             if (defaultTargetPlatform == TargetPlatform.android && !app.isDemo)
               StatefulBuilder(
                 builder: (context, setSheet) => SwitchListTile(
@@ -420,5 +468,55 @@ class _OfflineBanner extends StatelessWidget {
             SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.6, color: AppColors.textDim)),
           ]),
         ),
+      );
+}
+
+
+/// Settings: "Work with my phone app": caller ID, after-call notes, Commit Call in Contacts.
+class _PhoneLinkTile extends StatefulWidget {
+  const _PhoneLinkTile();
+
+  @override
+  State<_PhoneLinkTile> createState() => _PhoneLinkTileState();
+}
+
+class _PhoneLinkTileState extends State<_PhoneLinkTile> {
+  bool? _on;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    PhoneLink.instance.enabled.then((v) {
+      if (mounted) setState(() => _on = v);
+    });
+  }
+
+  Future<void> _set(bool v) async {
+    final app = AppScope.read(context);
+    setState(() => _busy = true);
+    String? msg;
+    if (v) {
+      msg = await PhoneLink.instance.enable(app.backend!, work: app.corporate);
+    } else {
+      await PhoneLink.instance.disable();
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _on = v;
+    });
+    toast(context, msg ?? (v ? 'Commit Call now works with your phone app.' : 'Turned off.'),
+        icon: msg == null ? Icons.check_rounded : Icons.info_outline_rounded);
+  }
+
+  @override
+  Widget build(BuildContext context) => SwitchListTile(
+        secondary: const Icon(Icons.phone_forwarded_rounded),
+        title: const Text('Work with my phone app'),
+        subtitle: const Text('See who’s calling your number and what’s open with them, note commitments after a call, '
+            'and start Commit Call calls from your phone’s contacts. Phone calls aren’t recorded.'),
+        value: _on ?? false,
+        onChanged: _on == null || _busy ? null : _set,
       );
 }
