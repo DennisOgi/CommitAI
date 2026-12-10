@@ -77,7 +77,9 @@ class RecentsScreen extends StatelessWidget {
               for (final c in calls)
                 CallTile(
                   call: c,
-                  onTap: () => showPersonSheet(
+                  onTap: () => c.group
+                      ? showMeetingRecentSheet(context, c, hasDetail: c.processing != null && c.processing != 'not_applicable' && !c.missed)
+                      : showPersonSheet(
                     context,
                     name: c.counterpartName,
                     phone: c.counterpartNumber,
@@ -87,7 +89,12 @@ class RecentsScreen extends StatelessWidget {
                     callHasDetail: c.mode == AppMode.corporate && !c.missed,
                     isClient: c.mode == AppMode.corporate,
                   ),
-                  onCall: () => placeCall(
+                  onCall: () => c.group
+                      ? (c.participants.isEmpty
+                          ? showMeetingRecentSheet(context, c)
+                          : placeMeeting(context,
+                              title: c.counterpartName, userIds: [for (final p in c.participants) p.userId], video: c.video))
+                      : placeCall(
                     context,
                     name: c.counterpartName,
                     pstn: c.channel != CallChannel.app,

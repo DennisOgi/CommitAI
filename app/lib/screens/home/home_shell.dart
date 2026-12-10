@@ -14,6 +14,7 @@ import '../chat/chats_screen.dart';
 import '../team/company_screens.dart';
 import '../team/dashboard_screen.dart';
 import 'contacts_screen.dart';
+import 'person_sheet.dart';
 import 'recents_screen.dart';
 
 class HomeShell extends StatefulWidget {
@@ -24,11 +25,14 @@ class HomeShell extends StatefulWidget {
 }
 
 class _Tab {
-  const _Tab(this.label, this.icon, this.selectedIcon, this.build);
+  const _Tab(this.label, this.icon, this.selectedIcon, this.build, {this.action});
   final String label;
   final IconData icon;
   final IconData selectedIcon;
   final Widget Function() build;
+
+  /// A button rather than a page (e.g. Meeting opens the new-meeting sheet).
+  final void Function(BuildContext)? action;
 }
 
 class _HomeShellState extends State<HomeShell> {
@@ -69,6 +73,8 @@ class _HomeShellState extends State<HomeShell> {
         _Tab('Calls', Icons.history_rounded, Icons.history_rounded, () => const RecentsScreen()),
         if (app.chat != null) _Tab('Chats', Icons.chat_bubble_outline_rounded, Icons.chat_bubble_rounded, () => const ChatsScreen()),
         _Tab(app.corporate ? 'Clients' : 'Contacts', Icons.people_outline_rounded, Icons.people_rounded, () => const ContactsScreen()),
+        _Tab('Meeting', Icons.groups_outlined, Icons.groups_rounded, () => const SizedBox.shrink(),
+            action: (context) => showMeetingSheet(context)),
         // Personal mode has commitments too (from recorded personal calls, private to the user).
         _Tab('Commitments', Icons.handshake_outlined, Icons.handshake_rounded, () => const CommitmentsScreen()),
         if (app.isManager) _Tab('Team', Icons.insights_outlined, Icons.insights_rounded, () => const DashboardScreen()),
@@ -283,7 +289,7 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final tabs = _tabs(app);
-    if (_index >= tabs.length) _index = 0;
+    if (_index >= tabs.length || tabs[_index].action != null) _index = 0;
     final p = app.palette;
     final now = DateTime.now();
     return Backdrop(
@@ -373,7 +379,11 @@ class _HomeShellState extends State<HomeShell> {
           listenable: app.chat ?? _noChat,
           builder: (context, _) => Dock(
             index: _index,
-            onSelect: (i) => setState(() => _index = i),
+            onSelect: (i) {
+              final action = tabs[i].action;
+              if (action != null) return action(context);
+              setState(() => _index = i);
+            },
             items: [
               for (final t in tabs) DockItem(t.label, t.icon, t.selectedIcon, badge: t.label == 'Chats' ? app.chat?.unreadTotal ?? 0 : 0),
             ],

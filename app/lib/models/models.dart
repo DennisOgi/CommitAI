@@ -254,11 +254,19 @@ class CallRecord {
     this.processing,
     this.commitmentCount = 0,
     this.membershipId,
+    this.group = false,
+    this.video = false,
+    this.participants = const [],
   });
 
   final String id;
   final AppMode mode;
   final String direction; // inbound | outbound
+
+  /// A meeting (conference call); [participants] are the other people invited.
+  final bool group;
+  final bool video;
+  final List<({String userId, String name})> participants;
   final CallChannel channel;
   final String status; // ringing active completed missed rejected blocked_mode off_duty failed
   final String counterpartName;
@@ -299,6 +307,12 @@ class CallRecord {
         processing: j['processing'],
         commitmentCount: j['commitment_count'] ?? 0,
         membershipId: j['membership_id'],
+        group: j['group_call'] == true,
+        video: j['video'] == true,
+        participants: [
+          for (final p in (j['participants'] as List?) ?? const [])
+            if (p is Map && p['user_id'] != null) (userId: p['user_id'] as String, name: (p['name'] as String?) ?? 'Commit Call user'),
+        ],
       );
 }
 

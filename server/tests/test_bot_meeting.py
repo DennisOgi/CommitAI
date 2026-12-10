@@ -75,3 +75,24 @@ def test_a_meeting_left_with_one_person_waits_before_ending():
         await waiting
         assert ended == []
     asyncio.run(run())
+
+
+def test_nothing_is_transcribed_before_someone_picks_up():
+    async def run():
+        bot = make_bot(["tunde", "chidi"])
+        bot.answered = False
+        bot.participants = {"p1": "tunde"}
+        bot.ever = dict(bot.participants)
+        await bot._on_transcript({"participantId": "p1", "text": "Hello? Is this ringing?"})
+        assert bot.segments == []
+        bot.answered = True
+        bot.participants["p2"] = "chidi"
+        bot.ever["p2"] = "chidi"
+
+        class Quiet:
+            def detect(self, *_a):
+                return []
+        bot.live = Quiet()
+        await bot._on_transcript({"participantId": "p1", "text": "Hi Chidi, I'll send it today."})
+        assert len(bot.segments) == 1
+    asyncio.run(run())

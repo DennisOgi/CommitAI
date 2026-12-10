@@ -274,16 +274,113 @@ class DockItem {
 }
 
 /// Floating pill navigation. The selected tab expands to show its label.
-class Dock extends StatelessWidget {
+/// When there are more buttons than fit across the screen, the bar slides sideways (with a soft
+/// fade at the edge that has more), and the selected button is always scrolled into view.
+class Dock extends StatefulWidget {
   const Dock({super.key, required this.items, required this.index, required this.onSelect});
   final List<DockItem> items;
   final int index;
   final ValueChanged<int> onSelect;
 
   @override
+  State<Dock> createState() => _DockState();
+}
+
+class _DockState extends State<Dock> {
+  final _scroll = ScrollController();
+  final _keys = <int, GlobalKey>{};
+  bool _moreLeft = false;
+  bool _moreRight = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_edges);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _edges());
+  }
+
+  @override
+  void didUpdateWidget(Dock old) {
+    super.didUpdateWidget(old);
+    if (old.index != widget.index || old.items.length != widget.items.length) {
+      // Wait for the label to grow, then bring the selected button fully into view.
+      Future.delayed(const Duration(milliseconds: 300), () {
+        final ctx = _keys[widget.index]?.currentContext;
+        if (mounted && ctx != null && ctx.mounted) {
+          Scrollable.ensureVisible(ctx, alignment: .5, duration: const Duration(milliseconds: 250), curve: Curves.easeOutCubic);
+        }
+        _edges();
+      });
+    }
+  }
+
+  void _edges() {
+    if (!mounted || !_scroll.hasClients) return;
+    final pos = _scroll.position;
+    final left = pos.pixels > 2;
+    final right = pos.pixels < pos.maxScrollExtent - 2;
+    if (left == _moreLeft && right == _moreRight) return;
+    setState(() {
+      _moreLeft = left;
+      _moreRight = right;
+    });
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
     final onAccent = Theme.of(context).colorScheme.onPrimary;
+    final items = widget.items;
+    final index = widget.index;
+    final row = Row(mainAxisSize: MainAxisSize.min, children: [
+      for (var i = 0; i < items.length; i++)
+        Semantics(
+          key: _keys.putIfAbsent(i, GlobalKey.new),
+          button: true,
+          selected: i == index,
+          label: items[i].label,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => widget.onSelect(i),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 280),
+              curve: Curves.easeOutCubic,
+              height: 48,
+              padding: EdgeInsets.symmetric(horizontal: i == index ? 18 : 14),
+              decoration: BoxDecoration(
+                color: i == index ? accent : Colors.transparent,
+                borderRadius: BorderRadius.circular(24),
+              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Badge(
+                  isLabelVisible: items[i].badge > 0 && i != index,
+                  backgroundColor: AppColors.danger,
+                  smallSize: 8,
+                  child: Icon(i == index ? items[i].selectedIcon : items[i].icon,
+                      size: 22, color: i == index ? onAccent : AppColors.textDim),
+                ),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 280),
+                  curve: Curves.easeOutCubic,
+                  child: i == index
+                      ? Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: Text(items[i].label,
+                              style: GoogleFonts.manrope(fontSize: 14, fontWeight: FontWeight.w800, color: onAccent)),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ]),
+            ),
+          ),
+        ),
+    ]);
     return SafeArea(
       top: false,
       minimum: const EdgeInsets.only(bottom: 12),
@@ -298,48 +395,31 @@ class Dock extends StatelessWidget {
             border: Border.all(color: AppColors.outline),
             boxShadow: const [BoxShadow(color: Color(0x99000000), blurRadius: 30, offset: Offset(0, 12))],
           ),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            for (var i = 0; i < items.length; i++)
-              Semantics(
-                button: true,
-                selected: i == index,
-                label: items[i].label,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => onSelect(i),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 280),
-                    curve: Curves.easeOutCubic,
-                    height: 48,
-                    padding: EdgeInsets.symmetric(horizontal: i == index ? 18 : 14),
-                    decoration: BoxDecoration(
-                      color: i == index ? accent : Colors.transparent,
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Badge(
-                        isLabelVisible: items[i].badge > 0 && i != index,
-                        backgroundColor: AppColors.danger,
-                        smallSize: 8,
-                        child: Icon(i == index ? items[i].selectedIcon : items[i].icon,
-                            size: 22, color: i == index ? onAccent : AppColors.textDim),
-                      ),
-                      AnimatedSize(
-                        duration: const Duration(milliseconds: 280),
-                        curve: Curves.easeOutCubic,
-                        child: i == index
-                            ? Padding(
-                                padding: const EdgeInsets.only(left: 8),
-                                child: Text(items[i].label,
-                                    style: GoogleFonts.manrope(fontSize: 14, fontWeight: FontWeight.w800, color: onAccent)),
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                    ]),
-                  ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(24),
+            child: ShaderMask(
+              // Fade the edge that has more buttons behind it, so it's clear the bar slides.
+              shaderCallback: (r) => LinearGradient(colors: [
+                _moreLeft ? Colors.transparent : Colors.white,
+                Colors.white,
+                Colors.white,
+                _moreRight ? Colors.transparent : Colors.white,
+              ], stops: const [0, .1, .9, 1]).createShader(r),
+              blendMode: BlendMode.dstIn,
+              child: NotificationListener<ScrollMetricsNotification>(
+                onNotification: (_) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) => _edges());
+                  return false;
+                },
+                child: SingleChildScrollView(
+                  controller: _scroll,
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(),
+                  child: row,
                 ),
               ),
-          ]),
+            ),
+          ),
         ),
       ),
     );

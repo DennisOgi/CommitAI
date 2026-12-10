@@ -72,6 +72,19 @@ class CallController extends ChangeNotifier {
   static const ringTimeout = Duration(seconds: 60);
 
   bool get busy => phase != CallPhase.idle && phase != CallPhase.ended;
+
+  /// Each dial / meeting / answer gets a number. Hanging up while the server is still setting the
+  /// call up bumps it, so the setup that finishes later knows to stop instead of ringing anyway.
+  int _attempt = 0;
+  bool _abandoned(int attempt) => attempt != _attempt || phase == CallPhase.ended || phase == CallPhase.idle;
+
+  /// The call was hung up while it was still being set up: end it on the server too, so the
+  /// other phone stops ringing.
+  Future<void> _abandon(String callId) async {
+    try {
+      await backend.endCall(callId).timeout(const Duration(seconds: 10));
+    } catch (_) {}
+  }
   Duration get elapsed => connectedAt == null ? Duration.zero : DateTime.now().difference(connectedAt!);
 
   Future<bool> _micOk() async {
@@ -106,10 +119,15 @@ class CallController extends ChangeNotifier {
     peerName = name;
     peerDetail = detail ?? '';
     phase = CallPhase.connecting;
+    final attempt = ++_attempt;
     notifyListeners();
     try {
       final start = await backend.startCall(
           pstn: pstn, phone: phone, calleeUserId: calleeUserId, contactId: contactId, displayName: name, video: video && !pstn);
+      if (_abandoned(attempt)) {
+        if (start.decision == 'ring') await _abandon(start.call.id);
+        return null;
+      }
       if (start.decision != 'ring') {
         phase = CallPhase.idle;
         notifyListeners();
@@ -121,10 +139,12 @@ class CallController extends ChangeNotifier {
       phase = CallPhase.ringing;
       unawaited(CallService.calling()); // "Calling…" is audible, then ringback once it really rings
       notifyListeners();
-      await _join(start.roomUrl, start.token, scripted: recorded && isClient);
+      await _join(start.roomUrl, start.token, scripted: recorded && isClient, attempt: attempt);
+      if (_abandoned(attempt)) return null;
       _watchCall(); // "Calling…" until the other phone really rings (then ringback + "Ringing…")
       return null;
     } catch (e) {
+      if (_abandoned(attempt)) return null;
       if (e is ApiException && e.status == 0 && call == null) {
         // Never reached the server: nothing to end or report.
         phase = CallPhase.idle;
@@ -164,15 +184,20 @@ class CallController extends ChangeNotifier {
     peerName = incoming.callerName.split(' · ').first;
     peerDetail = incoming.callerName.contains(' · ') ? incoming.callerName.split(' · ').last : '';
     phase = CallPhase.connecting;
+    final attempt = ++_attempt;
     notifyListeners();
     try {
       final r = await backend.acceptCall(incoming.callId);
+      if (_abandoned(attempt)) return _abandon(incoming.callId);
       recorded = r.recorded;
       disclosure = r.disclosure;
       call = (await backend.callDetail(incoming.callId)).call;
-      await _join(r.roomUrl, r.token, scripted: recorded);
+      if (_abandoned(attempt)) return _abandon(incoming.callId);
+      await _join(r.roomUrl, r.token, scripted: recorded, attempt: attempt);
+      if (_abandoned(attempt)) return;
       _watchCall();
     } catch (e) {
+      if (_abandoned(attempt)) return _abandon(incoming.callId);
       error = e.toString();
       unawaited(backend.reportProblem('accept', error!, callId: incoming.callId));
       await hangUp();
@@ -193,19 +218,26 @@ class CallController extends ChangeNotifier {
     peerName = title;
     peerDetail = '${userIds.length} invited';
     phase = CallPhase.connecting;
+    final attempt = ++_attempt;
     notifyListeners();
     try {
       final start = await backend.startMeeting(userIds, video: video);
+      if (_abandoned(attempt)) {
+        await _abandon(start.call.id);
+        return null;
+      }
       call = start.call;
       recorded = start.recorded; // commitments are found in meetings too (each person reviews their own)
       disclosure = start.disclosure;
       phase = CallPhase.ringing;
       unawaited(CallService.calling()); // "Calling…" is audible, then ringback once it really rings
       notifyListeners();
-      await _join(start.roomUrl, start.token, scripted: false);
+      await _join(start.roomUrl, start.token, scripted: false, attempt: attempt);
+      if (_abandoned(attempt)) return null;
       _watchCall();
       return null;
     } catch (e) {
+      if (_abandoned(attempt)) return null;
       error = e.toString();
       unawaited(backend.reportProblem('meeting', error!, callId: call?.id));
       await hangUp();
@@ -215,15 +247,23 @@ class CallController extends ChangeNotifier {
 
   Future<void> decline(IncomingCall incoming) => backend.declineCall(incoming.callId);
 
-  Future<void> _join(String roomUrl, String token, {required bool scripted}) async {
+  Future<void> _join(String roomUrl, String token, {required bool scripted, required int attempt}) async {
     final b = backend;
-    _engine = b is DemoBackend
+    final engine = _engine = b is DemoBackend
         ? DemoCallEngine(backend: b, callId: call!.id, peerName: peerName, scripted: scripted)
         : DailyCallEngine();
-    _sub = _engine!.events.listen(_onEngine);
+    _sub = engine.events.listen(_onEngine);
     unawaited(CallService.start(peerName));
-    await _engine!.join(roomUrl: roomUrl, token: token, userName: userName, video: cameraOn);
-    if (video) unawaited(_engine!.setSpeaker(true));
+    await engine.join(roomUrl: roomUrl, token: token, userName: userName, video: cameraOn);
+    if (_abandoned(attempt)) {
+      // Hung up while joining: a leave sent mid-join can be lost, so leave again now.
+      try {
+        await engine.leave().timeout(const Duration(seconds: 5));
+      } catch (_) {}
+      engine.dispose();
+      return;
+    }
+    if (video) unawaited(engine.setSpeaker(true));
     if (!outbound) _connected();
   }
 
@@ -377,6 +417,7 @@ class CallController extends ChangeNotifier {
   /// Ends the call. Always closes the call screen, whatever state the call got stuck in.
   Future<void> hangUp() async {
     if (phase == CallPhase.ended) return;
+    _attempt++; // anything still setting this call up stops when it finishes
     final c = call;
     final wasRecorded = recorded;
     final wasConnected = connectedAt != null;

@@ -21,8 +21,7 @@ class CommitmentsScreen extends StatefulWidget {
 enum _Source {
   calls('Calls', Icons.call_rounded),
   chats('Chats', Icons.chat_bubble_rounded),
-  meetings('Meetings', Icons.groups_rounded),
-  calendar('Calendar', Icons.event_rounded);
+  meetings('Meetings', Icons.groups_rounded);
 
   const _Source(this.label, this.icon);
   final String label;
@@ -31,9 +30,16 @@ enum _Source {
 
 class _CommitmentsScreenState extends State<CommitmentsScreen> {
   bool _done = false;
-  final Set<_Source> _on = {..._Source.values};
+  final Set<_Source> _on = {_Source.calls}; // calls first; chats and meetings are a tap away
 
-  Widget _filters(BuildContext context) {
+  static _Source _sourceOf(Commitment c) => switch (c.source) {
+        'chat' => _Source.chats,
+        'meeting' => _Source.meetings,
+        _ => _Source.calls,
+      };
+
+  /// [waiting]: open items per source, shown as a badge on the sources that are switched off.
+  Widget _filters(BuildContext context, Map<_Source, int> waiting) {
     final accent = Theme.of(context).colorScheme.primary;
     return Row(mainAxisSize: MainAxisSize.min, children: [
       for (final s in _Source.values)
@@ -53,7 +59,13 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
                   color: _on.contains(s) ? accent.withValues(alpha: .18) : Colors.transparent,
                   border: Border.all(color: _on.contains(s) ? accent : AppColors.outline),
                 ),
-                child: Icon(s.icon, size: 18, color: _on.contains(s) ? accent : AppColors.textFaint),
+                child: Badge(
+                  isLabelVisible: !_on.contains(s) && (waiting[s] ?? 0) > 0,
+                  label: Text('${waiting[s] ?? 0}'),
+                  backgroundColor: accent,
+                  textColor: Theme.of(context).colorScheme.onPrimary,
+                  child: Icon(s.icon, size: 18, color: _on.contains(s) ? accent : AppColors.textFaint),
+                ),
               ),
             ),
           ),
@@ -68,15 +80,9 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
       load: (b) => b.commitments(team: forMember, memberId: widget.memberId),
       builder: (context, everything, reload) {
         // Where each commitment came from; hand-added ones count with calls.
-        bool shown(Commitment c) =>
-            forMember ||
-            switch (c.source) {
-              'chat' => _on.contains(_Source.chats),
-              'meeting' => _on.contains(_Source.meetings),
-              _ => _on.contains(_Source.calls),
-            };
+        bool shown(Commitment c) => forMember || _on.contains(_sourceOf(c));
         final all = everything.where(shown).toList();
-        final anyTracked = forMember || _on.any((s) => s != _Source.calendar);
+        final anyTracked = forMember || _on.isNotEmpty;
         final now = DateTime.now();
         final endOfToday = DateTime(now.year, now.month, now.day, 23, 59);
         final mine = all.where((c) => !c.byClient).toList();
@@ -118,12 +124,34 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 4, 0, 14),
                 child: Row(children: [
-                  Expanded(child: Text('Commitments', style: AppType.display(28, weight: FontWeight.w600))),
-                  _filters(context),
+                  Expanded(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text('Commitments', maxLines: 1, softWrap: false, style: AppType.display(28, weight: FontWeight.w600)),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _filters(context, {
+                    for (final s in _Source.values)
+                      s: everything
+                          .where((c) => _sourceOf(c) == s && (c.isLive || c.status == CommitmentStatus.pendingReview))
+                          .length,
+                  }),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: IconButton(
+                      tooltip: 'Calendar and reminders',
+                      icon: const Icon(Icons.calendar_month_rounded),
+                      onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => Scaffold(
+                        appBar: AppBar(),
+                        extendBodyBehindAppBar: false,
+                        body: const AgendaScreen(),
+                      ))),
+                    ),
+                  ),
                 ]),
               ),
-            if (!forMember && _on.contains(_Source.calendar))
-              const Padding(padding: EdgeInsets.only(bottom: 12), child: AgendaScreen(embedded: true)),
             if (!forMember && _on.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(24),

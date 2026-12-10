@@ -204,8 +204,12 @@ class DailyCallEngine implements CallEngine {
     if (want != null) await client.setAudioDevice(deviceId: want.deviceId);
   }
 
+  bool _disposed = false;
+
   @override
   void dispose() {
+    if (_disposed) return; // a call hung up mid-join can be cleaned up twice
+    _disposed = true;
     _localVideo.dispose();
     _remoteVideo.dispose();
     for (final c in _peerVideo.values) {

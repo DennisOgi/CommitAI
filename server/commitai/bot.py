@@ -241,6 +241,10 @@ class CallBot:
         raw = message.get("rawResponse") or {}
         if raw and not raw.get("is_final", True):
             return
+        if not self.answered and not self.voicemail_greeting:
+            return   # still ringing: nobody has picked up, so nothing is a conversation yet
+        if self.group and len([u for u in self.participants.values() if u != BOT_USER_ID]) < 2:
+            return   # alone in the meeting (waiting for others): talking to nobody isn't recorded
         offset = int((time.monotonic() - (self.t0 or time.monotonic())) * 1000)
         # Who was in the room when this was said: in a meeting, each person only gets the lines
         # spoken while they were there.

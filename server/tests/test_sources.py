@@ -210,3 +210,15 @@ def test_signed_webhook_timestamps_must_be_fresh():
     assert not api._stale_timestamp(now.isoformat())
     assert api._stale_timestamp(str(int((now - timedelta(hours=1)).timestamp())))
     assert not api._stale_timestamp("not-a-time")   # unreadable: the signature check decides
+
+
+def test_recents_list_who_was_in_a_meeting(c):
+    for u in (TUNDE, CHIDI, KEMI):
+        c.post("/v1/presence", headers=H(u), json={"mode": "personal"})
+    host = c.post("/v1/meetings", headers=H(TUNDE), json={"user_ids": [CHIDI, KEMI]}).json()["call"]["id"]
+    row = next(r for r in c.get("/v1/calls", headers=H(TUNDE)).json() if r["id"] == host)
+    assert row["group_call"] and {p["user_id"] for p in row["participants"]} == {CHIDI, KEMI}
+    chidi = c.get("/v1/calls/incoming", headers=H(CHIDI)).json()[0]["call_id"]
+    mine = c.get(f"/v1/calls/{chidi}", headers=H(CHIDI)).json()["call"]
+    assert [p["user_id"] for p in mine["participants"]][0] == TUNDE and KEMI in {p["user_id"] for p in mine["participants"]}
+    c.post(f"/v1/calls/{host}/end", headers=H(TUNDE))

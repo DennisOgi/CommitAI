@@ -140,10 +140,11 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> with SingleTick
   }
 }
 
-/// WhatsApp-style answer control: one phone handle in the middle of a track.
-/// * swipe it **up** to answer (it turns green), **down** to decline (it turns red);
-/// * animated arrows and labels above and below say so, all the time;
-/// * a plain tap only shakes it and shows the hint, so a phone in a pocket can't answer itself;
+/// The answer control: a glass track with the phone handle in the middle.
+/// * slide the handle **right** to answer (the track fills green), **left** to decline (red);
+/// * the ends are labelled "Decline" and "Answer", and soft chevrons drift outwards from the
+///   handle so it's obvious it moves;
+/// * a plain tap only nudges it and shows the hint, so a phone in a pocket can't answer itself;
 /// * screen readers get "Answer" and "Decline" actions.
 class SwipeToAnswer extends StatefulWidget {
   const SwipeToAnswer({super.key, required this.onAnswer, required this.onDecline});
@@ -155,24 +156,25 @@ class SwipeToAnswer extends StatefulWidget {
 }
 
 class _SwipeToAnswerState extends State<SwipeToAnswer> with TickerProviderStateMixin {
-  static const _reach = 120.0; // how far the handle travels each way
-  static const _trigger = 80.0; // past this (or a quick flick) it counts
-  late final _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 1600))..repeat();
-  late final _wiggle = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))..repeat();
-  double _from = 0; // where the handle springs back from
-  late final AnimationController _back = AnimationController(vsync: this, duration: const Duration(milliseconds: 220))
-    ..addListener(() => setState(() => _drag = _from * (1 - Curves.easeOut.transform(_back.value))));
-  late final _nudge = AnimationController(vsync: this, duration: const Duration(milliseconds: 700));
-  double _drag = 0; // + up (answer), - down (decline)
+  static const _height = 76.0;
+  static const _knob = 64.0;
+  static const _trigger = .72; // share of the way to an end that counts
+  late final _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 1800))..repeat();
+  late final _drift = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))..repeat();
+  late final _nudge = AnimationController(vsync: this, duration: const Duration(milliseconds: 650));
+  double _from = 0;
+  late final AnimationController _back = AnimationController(vsync: this, duration: const Duration(milliseconds: 260))
+    ..addListener(() => setState(() => _pos = _from * (1 - Curves.easeOutBack.transform(_back.value))));
+  double _pos = 0; // -1 (decline end) … 0 (middle) … 1 (answer end)
   bool _done = false;
   bool _hint = false;
 
   @override
   void dispose() {
     _pulse.dispose();
-    _wiggle.dispose();
-    _back.dispose();
+    _drift.dispose();
     _nudge.dispose();
+    _back.dispose();
     super.dispose();
   }
 
@@ -180,21 +182,21 @@ class _SwipeToAnswerState extends State<SwipeToAnswer> with TickerProviderStateM
     if (_done) return;
     _done = true;
     HapticFeedback.mediumImpact();
-    setState(() => _drag = answer ? _reach : -_reach);
+    setState(() => _pos = answer ? 1 : -1);
     answer ? widget.onAnswer() : widget.onDecline();
   }
 
   void _release(DragEndDetails d) {
     if (_done) return;
-    final v = d.primaryVelocity ?? 0; // negative = upwards
-    if (_drag > _trigger || v < -700) return _finish(true);
-    if (_drag < -_trigger || v > 700) return _finish(false);
-    _from = _drag;
+    final v = d.primaryVelocity ?? 0;
+    if (_pos > _trigger || (v > 900 && _pos > .25)) return _finish(true);
+    if (_pos < -_trigger || (v < -900 && _pos < -.25)) return _finish(false);
+    _from = _pos;
     _back.forward(from: 0);
   }
 
-  /// A tap doesn't answer: show how instead (a little up-down hop and the hint text).
   void _tapped() {
+    if (_done) return;
     HapticFeedback.selectionClick();
     setState(() => _hint = true);
     _nudge.forward(from: 0);
@@ -205,143 +207,169 @@ class _SwipeToAnswerState extends State<SwipeToAnswer> with TickerProviderStateM
 
   @override
   Widget build(BuildContext context) {
-    final up = (_drag / _reach).clamp(0.0, 1.0);
-    final down = (-_drag / _reach).clamp(0.0, 1.0);
-    final color = Color.lerp(Color.lerp(AppColors.success, const Color(0xFF2E7D5B), .15)!, AppColors.danger, down)!;
     return Semantics(
-      label: 'Incoming call. Swipe up to answer, swipe down to decline.',
+      label: 'Incoming call. Slide right to answer, left to decline.',
       customSemanticsActions: {
         const CustomSemanticsAction(label: 'Answer'): () => _finish(true),
         const CustomSemanticsAction(label: 'Decline'): () => _finish(false),
       },
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        _Cue(label: 'Swipe up to answer', color: AppColors.success, up: true, anim: _wiggle, fade: 1 - down, highlight: up),
-        const SizedBox(height: 6),
-        GestureDetector(
-          onTap: _tapped,
-          onVerticalDragStart: (_) => _back.stop(),
-          onVerticalDragUpdate: (d) {
-            if (_done) return;
-            final before = _drag;
-            setState(() => _drag = (_drag - d.delta.dy).clamp(-_reach, _reach));
-            // A tick when crossing the point of no return, like a physical switch.
-            if ((before.abs() < _trigger) != (_drag.abs() < _trigger)) HapticFeedback.selectionClick();
-          },
-          onVerticalDragEnd: _release,
-          child: SizedBox(
-            width: 170,
-            height: 2 * _reach + 90,
-            child: AnimatedBuilder(
-              animation: Listenable.merge([_pulse, _wiggle, _nudge]),
-              builder: (context, _) {
-                final w = _wiggle.value;
-                final idle = _drag == 0 && !_done;
-                // The handset shakes like a ringing phone while nobody touches it.
-                final shake = idle && w < .33 ? math.sin(w * 3 * math.pi * 6) * .28 * (1 - w * 3) : 0.0;
-                final hop = _nudge.isAnimating ? -22 * math.sin(_nudge.value * math.pi * 2) * (1 - _nudge.value) : 0.0;
-                return Stack(alignment: Alignment.center, children: [
-                  // The track: shows where the handle can go.
-                  Container(
-                    width: 74,
-                    height: 2 * _reach + 74,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(40),
-                      gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [
-                        AppColors.success.withValues(alpha: .10 + .25 * up),
-                        Colors.white.withValues(alpha: .03),
-                        AppColors.danger.withValues(alpha: .10 + .25 * down),
-                      ]),
-                      border: Border.all(color: Colors.white.withValues(alpha: .07)),
-                    ),
-                  ),
-                  Positioned(top: 18, child: Icon(Icons.call_rounded, size: 20, color: AppColors.success.withValues(alpha: .5 + .5 * up))),
-                  Positioned(bottom: 18, child: Icon(Icons.call_end_rounded, size: 20, color: AppColors.danger.withValues(alpha: .5 + .5 * down))),
-                  Transform.translate(
-                    offset: Offset(0, -_drag + hop),
-                    child: Stack(alignment: Alignment.center, children: [
-                      if (idle)
-                        for (final k in [0.0, .5])
-                          Builder(builder: (_) {
-                            final t = (_pulse.value + k) % 1;
-                            return Container(
-                              width: 78 + 60 * t,
-                              height: 78 + 60 * t,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                border: Border.all(color: color.withValues(alpha: (1 - t) * .5), width: 2),
-                              ),
-                            );
-                          }),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 28),
+        child: LayoutBuilder(builder: (context, box) {
+          final width = math.min(box.maxWidth, 360.0);
+          final travel = (width - _knob - 12) / 2; // from the middle to either end
+          return Column(mainAxisSize: MainAxisSize.min, children: [
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 200),
+              child: Text(
+                _hint ? 'Slide the button, don’t tap it' : 'Slide to answer or decline',
+                key: ValueKey(_hint),
+                style: TextStyle(
+                    color: _hint ? AppColors.text : AppColors.textDim, fontWeight: FontWeight.w600, fontSize: 13.5, letterSpacing: .2),
+              ),
+            ),
+            const SizedBox(height: 14),
+            GestureDetector(
+              onTap: _tapped,
+              onHorizontalDragStart: (_) => _back.stop(),
+              onHorizontalDragUpdate: (d) {
+                if (_done) return;
+                final before = _pos;
+                setState(() => _pos = (_pos + d.delta.dx / travel).clamp(-1.0, 1.0));
+                if ((before.abs() < _trigger) != (_pos.abs() < _trigger)) HapticFeedback.selectionClick();
+              },
+              onHorizontalDragEnd: _release,
+              child: AnimatedBuilder(
+                animation: Listenable.merge([_pulse, _drift, _nudge]),
+                builder: (context, _) {
+                  final answer = _pos.clamp(0.0, 1.0);
+                  final decline = (-_pos).clamp(0.0, 1.0);
+                  final idle = _pos == 0 && !_done;
+                  final hop = _nudge.isAnimating ? math.sin(_nudge.value * math.pi * 3) * 14 * (1 - _nudge.value) : 0.0;
+                  final knobColor = Color.lerp(Color.lerp(Colors.white, AppColors.success, answer)!, AppColors.danger, decline)!;
+                  final iconColor = answer > .5 || decline > .5 ? Colors.white : AppColors.success;
+                  final x = _pos * travel + hop;
+                  return SizedBox(
+                    width: width,
+                    height: _height,
+                    child: Stack(alignment: Alignment.center, clipBehavior: Clip.none, children: [
+                      // Glass track, tinting toward the side you're heading for.
                       Container(
-                        width: 78,
-                        height: 78,
                         decoration: BoxDecoration(
-                          color: color,
-                          shape: BoxShape.circle,
-                          boxShadow: [BoxShadow(color: color.withValues(alpha: .55), blurRadius: 26)],
-                        ),
-                        child: Transform.rotate(
-                          // The handset tips over into "hang up" as it's pulled down.
-                          angle: shake + down * math.pi * .75,
-                          child: const Icon(Icons.call_rounded, color: Colors.white, size: 36),
+                          borderRadius: BorderRadius.circular(_height / 2),
+                          color: Color.lerp(Color.lerp(Colors.white.withValues(alpha: .07), AppColors.success.withValues(alpha: .28), answer),
+                              AppColors.danger.withValues(alpha: .28), decline),
+                          border: Border.all(color: Colors.white.withValues(alpha: .10)),
                         ),
                       ),
+                      // The two ends.
+                      Positioned(
+                        left: 6,
+                        child: _End(icon: Icons.call_end_rounded, color: AppColors.danger, lit: decline, fade: 1 - answer),
+                      ),
+                      Positioned(
+                        right: 6,
+                        child: _End(icon: Icons.call_rounded, color: AppColors.success, lit: answer, fade: 1 - decline),
+                      ),
+                      // Chevrons drifting outward from the handle while it's untouched.
+                      if (idle) ...[
+                        Transform.translate(offset: const Offset(_knob / 2 + 24, 0), child: _Chevrons(t: _drift.value, right: true)),
+                        Transform.translate(offset: const Offset(-_knob / 2 - 24, 0), child: _Chevrons(t: _drift.value, right: false)),
+                      ],
+                      // The handle.
+                      Transform.translate(
+                        offset: Offset(x, 0),
+                        child: Stack(alignment: Alignment.center, children: [
+                          if (idle)
+                            Builder(builder: (_) {
+                              final t = _pulse.value;
+                              return Container(
+                                width: _knob + 26 * t,
+                                height: _knob + 26 * t,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: Colors.white.withValues(alpha: (1 - t) * .35), width: 2),
+                                ),
+                              );
+                            }),
+                          Container(
+                            width: _knob,
+                            height: _knob,
+                            decoration: BoxDecoration(
+                              color: knobColor,
+                              shape: BoxShape.circle,
+                              boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: .35), blurRadius: 18, offset: const Offset(0, 6))],
+                            ),
+                            child: Transform.rotate(
+                              angle: decline * math.pi * .75, // the handset tips into "hang up"
+                              child: Icon(Icons.call_rounded, color: iconColor, size: 30),
+                            ),
+                          ),
+                        ]),
+                      ),
                     ]),
-                  ),
-                ]);
-              },
+                  );
+                },
+              ),
             ),
-          ),
-        ),
-        const SizedBox(height: 6),
-        _Cue(label: 'Swipe down to decline', color: AppColors.danger, up: false, anim: _wiggle, fade: 1 - up, highlight: down),
-        AnimatedOpacity(
-          opacity: _hint ? 1 : 0,
-          duration: const Duration(milliseconds: 200),
-          child: const Padding(
-            padding: EdgeInsets.only(top: 10),
-            child: Text('Swipe the phone, don’t tap it', style: TextStyle(color: AppColors.text, fontWeight: FontWeight.w600)),
-          ),
-        ),
-      ]),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: width,
+              child: const Row(children: [
+                SizedBox(width: 8),
+                Text('Decline', style: TextStyle(color: AppColors.textDim, fontWeight: FontWeight.w600, fontSize: 13)),
+                Spacer(),
+                Text('Answer', style: TextStyle(color: AppColors.textDim, fontWeight: FontWeight.w600, fontSize: 13)),
+                SizedBox(width: 8),
+              ]),
+            ),
+          ]);
+        }),
+      ),
     );
   }
 }
 
-/// Moving chevrons and a label: "Swipe up to answer" / "Swipe down to decline".
-class _Cue extends StatelessWidget {
-  const _Cue({required this.label, required this.color, required this.up, required this.anim, required this.fade, required this.highlight});
-  final String label;
+/// One end of the track: a soft disc that lights up as the handle gets close.
+class _End extends StatelessWidget {
+  const _End({required this.icon, required this.color, required this.lit, required this.fade});
+  final IconData icon;
   final Color color;
-  final bool up;
-  final Animation<double> anim;
+  final double lit;
   final double fade;
-  final double highlight;
+
+  @override
+  Widget build(BuildContext context) => Opacity(
+        opacity: fade.clamp(.2, 1.0),
+        child: Container(
+          width: 64,
+          height: 64,
+          decoration: BoxDecoration(shape: BoxShape.circle, color: color.withValues(alpha: .16 + .5 * lit)),
+          child: Icon(icon, color: Color.lerp(color, Colors.white, lit), size: 26),
+        ),
+      );
+}
+
+/// Three chevrons lighting up one after another, pointing the way the handle can go.
+class _Chevrons extends StatelessWidget {
+  const _Chevrons({required this.t, required this.right});
+  final double t;
+  final bool right;
 
   @override
   Widget build(BuildContext context) {
-    final arrows = AnimatedBuilder(
-      animation: anim,
-      builder: (_, __) => Column(mainAxisSize: MainAxisSize.min, children: [
-        for (var i = 0; i < 3; i++)
-          Builder(builder: (_) {
-            // A wave running in the swipe direction: each chevron lights up in turn.
-            final phase = ((anim.value * 3) - (up ? 2 - i : i)) % 3;
-            final a = (1 - (phase - .5).abs() * 1.6).clamp(.15, 1.0);
-            return Align(
-              heightFactor: .45,
-              child: Icon(up ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
-                  size: 26, color: color.withValues(alpha: a.toDouble())),
-            );
-          }),
-      ]),
-    );
-    final text = Text(label,
-        style: TextStyle(
-            color: Color.lerp(AppColors.textDim, color, highlight), fontWeight: FontWeight.w700, fontSize: 13.5, letterSpacing: .2));
-    return Opacity(
-      opacity: fade.clamp(.25, 1.0),
-      child: Column(mainAxisSize: MainAxisSize.min, children: up ? [text, const SizedBox(height: 4), arrows] : [arrows, const SizedBox(height: 4), text]),
-    );
+    final icons = [
+      for (var i = 0; i < 3; i++)
+        Builder(builder: (_) {
+          final phase = ((t * 3) - i) % 3;
+          final a = (1 - (phase - .5).abs() * 1.4).clamp(.12, .9);
+          return Align(
+            widthFactor: .5,
+            child: Icon(right ? Icons.chevron_right_rounded : Icons.chevron_left_rounded,
+                size: 22, color: Colors.white.withValues(alpha: a.toDouble())),
+          );
+        }),
+    ];
+    return Row(mainAxisSize: MainAxisSize.min, children: right ? icons : icons.reversed.toList());
   }
 }

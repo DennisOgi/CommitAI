@@ -1295,7 +1295,26 @@ async def list_calls(user_id: str = CurrentUser, limit: int = Query(50, ge=1, le
             out.append(r)
     for r in out:
         r["commitment_count"] = len(await db.select("commitments", call_id=r["id"])) if is_recorded(r) else 0
+    await _add_participants(out, user_id)
     return out
+
+
+async def _add_participants(rows: list[dict], user_id: str) -> None:
+    """Meetings: who else was invited, so Recents can message, call or meet them again."""
+    meetings = [r for r in rows if r.get("group_call") and r.get("daily_room")]
+    if not meetings:
+        return
+    legs = {r["daily_room"]: await db.select("calls", daily_room=r["daily_room"]) for r in meetings}
+    ids = list({leg["user_id"] for ls in legs.values() for leg in ls if leg.get("user_id") and leg["user_id"] != user_id})
+    names = {p["id"]: p.get("full_name") or "Commit Call user"
+             for p in (await db.select("profiles", in_={"id": ids}) if ids else [])}
+    for r in meetings:
+        seen: list[str] = []
+        for leg in sorted(legs[r["daily_room"]], key=lambda x: x["direction"] != "outbound"):   # host first
+            uid = leg.get("user_id")
+            if uid and uid != user_id and uid not in seen and uid in names:
+                seen.append(uid)
+        r["participants"] = [{"user_id": u, "name": names[u]} for u in seen]
 
 
 @app.get("/v1/calls/{call_id}")
@@ -1303,6 +1322,7 @@ async def call_detail(call_id: str, user_id: str = CurrentUser):
     call = await db.get("calls", id=call_id)
     if not call or not await can_view_call(user_id, call):
         raise HTTPException(404, "call not found")
+    await _add_participants([call], user_id)
     detail = {"call": call, "transcript": [], "commitments": [], "peer_ringing": False}
     if call.get("direction") == "outbound" and call.get("channel") == "app" and call.get("status") == "ringing":
         legs = await db.select("calls", daily_room=call["daily_room"], direction="inbound")

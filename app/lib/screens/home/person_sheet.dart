@@ -296,8 +296,9 @@ class _PersonSheet extends StatelessWidget {
   }
 }
 
-/// Start a meeting: [firstUserId] plus anyone else on Commit Call (up to 5), voice or video.
-Future<void> showMeetingSheet(BuildContext context, {required String firstUserId, required String firstName}) =>
+/// Start a meeting with up to 5 people on Commit Call, voice or video. [firstUserId] comes
+/// ticked (from someone's profile); from the bottom bar nobody is ticked yet.
+Future<void> showMeetingSheet(BuildContext context, {String? firstUserId, String? firstName}) =>
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -306,9 +307,9 @@ Future<void> showMeetingSheet(BuildContext context, {required String firstUserId
     );
 
 class _MeetingSheet extends StatefulWidget {
-  const _MeetingSheet({required this.firstUserId, required this.firstName});
-  final String firstUserId;
-  final String firstName;
+  const _MeetingSheet({this.firstUserId, this.firstName});
+  final String? firstUserId;
+  final String? firstName;
 
   @override
   State<_MeetingSheet> createState() => _MeetingSheetState();
@@ -316,7 +317,9 @@ class _MeetingSheet extends StatefulWidget {
 
 class _MeetingSheetState extends State<_MeetingSheet> {
   static const _max = 5;
-  late final Map<String, String> _picked = {widget.firstUserId: widget.firstName};
+  late final Map<String, String> _picked = {
+    if (widget.firstUserId != null) widget.firstUserId!: widget.firstName ?? 'Commit Call user',
+  };
   late final Future<List<Contact>> _contacts = AppScope.read(context).backend!.contacts();
   List<PlatformUser> _found = [];
   String _q = '';
@@ -391,7 +394,13 @@ class _MeetingSheetState extends State<_MeetingSheet> {
                     decoration: const InputDecoration(hintText: 'Add people: name, number or email', prefixIcon: Icon(Icons.person_search_rounded)),
                   ),
                   const SizedBox(height: 6),
-                  _row(widget.firstUserId, widget.firstName, 'Invited'),
+                  if (widget.firstUserId != null) _row(widget.firstUserId!, widget.firstName ?? 'Commit Call user', 'Invited'),
+                  if (snap.hasData && onApp.isEmpty && others.isEmpty && q.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.all(16),
+                      child: Text('None of your contacts are on Commit Call yet. Search by name, number or email above.',
+                          textAlign: TextAlign.center, style: TextStyle(color: AppColors.textDim)),
+                    ),
                   if (!snap.hasData) const Padding(padding: EdgeInsets.all(20), child: Center(child: CircularProgressIndicator())),
                   for (final c in onApp) _row(c.appUserId!, c.name, 'Contact'),
                   for (final u in others) _row(u.userId, u.fullName, u.emailHint ?? 'On Commit Call'),
@@ -455,3 +464,121 @@ class _Action extends StatelessWidget {
     );
   }
 }
+
+/// A meeting in Recents: who was in it, and what to do next (message or call one of them,
+/// or meet again with the same people).
+Future<void> showMeetingRecentSheet(BuildContext context, CallRecord call,
+        {bool hasDetail = false}) =>
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (s) {
+        final app = AppScope.of(s);
+        final accent = app.palette.accent;
+        final people = call.participants;
+        return DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: .55,
+          minChildSize: .35,
+          maxChildSize: .9,
+          builder: (context, scroll) => ListView(
+              controller: scroll,
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+              children: [
+                Center(
+                  child: Container(
+                    width: 64,
+                    height: 64,
+                    decoration: BoxDecoration(
+                        color: accent.withValues(alpha: .14),
+                        shape: BoxShape.circle),
+                    child: Icon(
+                        call.video
+                            ? Icons.video_camera_front_rounded
+                            : Icons.groups_rounded,
+                        color: accent,
+                        size: 30),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(call.counterpartName,
+                    textAlign: TextAlign.center,
+                    style: AppType.display(22, weight: FontWeight.w600)),
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    [
+                      whenLabel(call.startedAt),
+                      if (call.length != null) duration(call.length!),
+                      '${people.length + 1} people'
+                    ].join(' · '),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: AppColors.textDim),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                if (people.isNotEmpty)
+                  FilledButton.icon(
+                    onPressed: () {
+                      Navigator.pop(s);
+                      placeMeeting(context,
+                          title: call.counterpartName,
+                          userIds: [for (final p in people) p.userId],
+                          video: call.video);
+                    },
+                    icon: const Icon(Icons.groups_rounded),
+                    label: const Text('Meet again'),
+                  ),
+                const SizedBox(height: 8),
+                const SectionLabel('In this meeting',
+                    padding: EdgeInsets.fromLTRB(0, 14, 0, 6)),
+                if (people.isEmpty)
+                  const Text(
+                      'The people in this meeting aren’t on Commit Call any more.',
+                      style: TextStyle(color: AppColors.textDim)),
+                for (final p in people)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Avatar(name: p.name),
+                    title: Text(p.name,
+                        style: const TextStyle(fontWeight: FontWeight.w600)),
+                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      IconButton(
+                        tooltip: 'Message ${p.name.split(' ').first}',
+                        icon: Icon(Icons.chat_bubble_rounded, color: accent),
+                        onPressed: () {
+                          Navigator.pop(s);
+                          openChatWith(context, userId: p.userId, name: p.name);
+                        },
+                      ),
+                      IconButton(
+                        tooltip: 'Call ${p.name.split(' ').first}',
+                        icon: Icon(Icons.call_rounded, color: accent),
+                        onPressed: () {
+                          Navigator.pop(s);
+                          placeCall(context,
+                              name: p.name, calleeUserId: p.userId);
+                        },
+                      ),
+                    ]),
+                    onTap: () {
+                      Navigator.pop(s);
+                      showPersonSheet(context, name: p.name, userId: p.userId);
+                    },
+                  ),
+                if (hasDetail)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.receipt_long_rounded),
+                    title: const Text('Meeting details and transcript'),
+                    onTap: () {
+                      Navigator.pop(s);
+                      Navigator.of(context).push(MaterialPageRoute(
+                          builder: (_) => CallDetailScreen(callId: call.id)));
+                    },
+                  ),
+              ]),
+        );
+      },
+    );

@@ -84,8 +84,12 @@ class DemoCallEngine implements CallEngine {
   @override
   Future<void> setSpeaker(bool on) async {}
 
+  bool _disposed = false;
+
   @override
   void dispose() {
+    if (_disposed) return; // a call hung up mid-join can be cleaned up twice
+    _disposed = true;
     for (final t in _timers) {
       t.cancel();
     }
