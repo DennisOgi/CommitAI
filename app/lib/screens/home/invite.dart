@@ -196,3 +196,76 @@ class _InviteScreenState extends State<InviteScreen> with WidgetsBindingObserver
     );
   }
 }
+
+
+/// Someone isn't on Commit Call: invite them, with the message shown first.
+/// SMS goes from the user's own phone (their airtime pays for it); WhatsApp uses data.
+Future<void> showInviteSheet(BuildContext context, {required String name, String? phone}) {
+  final app = AppScope.read(context);
+  final text = inviteMessage(app);
+  final first = name.split(' ').first;
+  final accent = Theme.of(context).colorScheme.primary;
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    builder: (s) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text('$first isn\u2019t on Commit Call yet', style: AppType.display(20, weight: FontWeight.w600)),
+          const SizedBox(height: 4),
+          const Text('Send them this invite to chat with you:', style: TextStyle(color: AppColors.textDim)),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: AppColors.surfaceHigh, borderRadius: BorderRadius.circular(14)),
+            child: Text(text, style: const TextStyle(fontSize: 13.5, height: 1.4)),
+          ),
+          const SizedBox(height: 8),
+          if (phone != null)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: CircleAvatar(backgroundColor: accent.withValues(alpha: .14), child: Icon(Icons.sms_rounded, color: accent)),
+              title: const Text('Send by SMS', style: TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: const Text('From your phone \u00b7 your network\u2019s SMS rate is charged to your airtime'),
+              onTap: () async {
+                Navigator.pop(s);
+                if (!await openSms([phone], text) && context.mounted) {
+                  toast(context, 'No messaging app found on this phone.', icon: Icons.error_outline_rounded);
+                }
+              },
+            ),
+          if (whatsappDigits(phone) != null)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: CircleAvatar(backgroundColor: accent.withValues(alpha: .14), child: Icon(Icons.chat_rounded, color: accent)),
+              title: const Text('Send on WhatsApp', style: TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: const Text('Uses your internet data'),
+              onTap: () async {
+                Navigator.pop(s);
+                if (!await openWhatsApp(phone, text) && context.mounted) {
+                  toast(context, 'WhatsApp isn\u2019t installed on this phone.', icon: Icons.error_outline_rounded);
+                }
+              },
+            ),
+          if (phone == null)
+            const ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.info_outline_rounded),
+              title: Text('Add their phone number to invite them.'),
+            ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.group_add_rounded),
+            title: const Text('Invite more people'),
+            subtitle: const Text('Pick several from your contacts'),
+            onTap: () {
+              Navigator.pop(s);
+              Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(builder: (_) => const InviteScreen()));
+            },
+          ),
+        ]),
+      ),
+    ),
+  );
+}

@@ -401,6 +401,21 @@ class ChatService extends ChangeNotifier with WidgetsBindingObserver {
     _notify();
   }
 
+  // ------------------------------------------------------------------ search --
+  /// Messages (in my conversations only: row-level security) containing [q], newest first.
+  Future<List<ChatMessage>> searchMessages(String q) async {
+    final term = q.trim();
+    if (term.length < 2) return [];
+    // ilike wildcards in what the user typed are taken literally.
+    final safe = term.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
+    try {
+      final rows = await _db.from('messages').select().ilike('body', '%$safe%').order('created_at', ascending: false).limit(40) as List;
+      return [for (final r in rows) ChatMessage.fromRow(Map<String, dynamic>.from(r as Map))];
+    } catch (_) {
+      return [];
+    }
+  }
+
   // ------------------------------------------------------------------ blocking --
   Future<void> setBlocked(String otherId, bool block) async {
     if (block) {

@@ -122,54 +122,8 @@ class _PersonSheet extends StatelessWidget {
   }
 
   /// Message someone who isn't on Commit Call: invite them by SMS or WhatsApp.
-  Future<void> _inviteOptions(BuildContext context, String digits) {
-    final invite = inviteMessage(AppScope.read(context));
-    return showModalBottomSheet<void>(
-      context: context,
-      builder: (s) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-              child: Text('${name.split(' ').first} isn\u2019t on Commit Call yet', style: AppType.display(20, weight: FontWeight.w600)),
-            ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Text('Invite them to chat here for free.', style: TextStyle(color: AppColors.textDim)),
-            ),
-            if (phone != null)
-              ListTile(
-                leading: const Icon(Icons.sms_rounded),
-                title: const Text('Invite by SMS'),
-                onTap: () => openSms([phone!], invite),
-              ),
-            if (whatsappDigits(phone) != null)
-              ListTile(
-                leading: const Icon(Icons.chat_rounded),
-                title: const Text('Invite on WhatsApp'),
-                onTap: () async {
-                  if (!await openWhatsApp(phone, invite) && context.mounted) {
-                    toast(context, 'WhatsApp isn\u2019t installed on this phone.', icon: Icons.error_outline_rounded);
-                  }
-                },
-              ),
-            ListTile(
-              leading: const Icon(Icons.group_add_rounded),
-              title: const Text('Invite more friends'),
-              subtitle: const Text('Pick from your contacts'),
-              onTap: () {
-                Navigator.pop(s);
-                Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(builder: (_) => const InviteScreen()));
-              },
-            ),
-            if (phone == null)
-              const ListTile(leading: Icon(Icons.info_outline_rounded), title: Text('Add their phone number to invite them.')),
-          ]),
-        ),
-      ),
-    );
-  }
+  Future<void> _inviteOptions(BuildContext context, String digits) => showInviteSheet(context, name: name, phone: phone);
+
 
 
 
