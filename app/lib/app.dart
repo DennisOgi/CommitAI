@@ -8,6 +8,7 @@ import 'agenda/agenda.dart';
 import 'models/models.dart';
 import 'screens/agenda/reminder_call_screen.dart';
 import 'screens/call/incoming_call_screen.dart';
+import 'screens/call/post_call_review_screen.dart';
 import 'screens/chat/chat_screen.dart';
 import 'services/reminder_service.dart';
 import 'screens/home/home_shell.dart';
@@ -36,6 +37,11 @@ class _CommitAppState extends State<CommitApp> with WidgetsBindingObserver {
     state.incoming.addListener(_onIncoming);
     // Tapping a message notification opens that chat.
     ReminderService.onTap = (payload, action) {
+      if (payload.startsWith('review:')) {
+        final callId = payload.substring(7);
+        navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => PostCallReviewScreen(callId: callId)));
+        return;
+      }
       if (payload.startsWith('remind:')) {
         _onReminder(payload, action);
         return;

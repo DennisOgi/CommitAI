@@ -346,6 +346,9 @@ class AppState extends ChangeNotifier {
     status = b is DemoBackend || _onboarded ? AuthStatus.ready : AuthStatus.onboarding;
     notifyListeners();
     unawaited(syncContacts()); // daily refresh: new contacts, and people who joined since
+    _reviewTimer?.cancel();
+    _reviewTimer = Timer.periodic(const Duration(minutes: 1), (_) => checkNewReviews());
+    unawaited(Future<void>.delayed(const Duration(seconds: 5), checkNewReviews));
   }
 
   /// False while the server can't be reached: the app keeps working from saved data.
@@ -416,6 +419,39 @@ class AppState extends ChangeNotifier {
   }
 
   Timer? _ringWatch;
+  Timer? _reviewTimer;
+
+  /// Tell the user when commitments from a call, meeting or chat are waiting for them
+  /// (without push this is how they find out). Each one is announced once.
+  Future<void> checkNewReviews() async {
+    final b = backend, uid = session?.profile.id;
+    if (b == null || uid == null || b is DemoBackend) return;
+    try {
+      final waiting = await b.commitments(status: 'pending_review');
+      final key = 'announced_reviews:$uid';
+      final seen = (_prefs?.getStringList(key) ?? const <String>[]).toSet();
+      final fresh = waiting.where((c) => !seen.contains(c.id) && c.callId != null).toList();
+      if (fresh.isEmpty) return;
+      final byCall = <String, List<Commitment>>{};
+      for (final c in fresh) {
+        byCall.putIfAbsent(c.callId!, () => []).add(c);
+      }
+      for (final e in byCall.entries) {
+        final what = e.value.first.source == 'meeting'
+            ? 'meeting'
+            : e.value.first.source == 'chat'
+                ? 'chat'
+                : 'call';
+        await ReminderService.instance.showReview(callId: e.key, count: e.value.length, what: what);
+      }
+      final all = {...seen, ...fresh.map((c) => c.id)}.toList();
+      await _prefs?.setStringList(key, all.length > 500 ? all.sublist(all.length - 500) : all);
+      dataVersion++;
+      notifyListeners();
+    } catch (_) {
+      // Offline: try again next minute.
+    }
+  }
 
   /// A call is ringing for us. Ring the phone *now*, from here: the incoming-call screen isn't
   /// drawn while the app is in the background, so ringing can't wait for it.
@@ -495,6 +531,7 @@ class AppState extends ChangeNotifier {
     await backend?.clearCache();
     _ringPoll?.cancel();
     _ringWatch?.cancel();
+    _reviewTimer?.cancel();
     await CallService.stopRing();
     await CallService.standby(false);
     await _prefs?.remove('demo_persona');

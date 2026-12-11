@@ -32,6 +32,7 @@ enum _Source {
 class _CommitmentsScreenState extends State<CommitmentsScreen> {
   bool _done = false;
   _Source _src = _Source.calls; // one source at a time; Calls first
+  bool _picked = false; // the user chose a source; until then, open where something waits
 
   static _Source _sourceOf(Commitment c) => switch (c.source) {
         'chat' => _Source.chats,
@@ -54,7 +55,10 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
               shape: StadiumBorder(side: BorderSide(color: s == _src ? accent : AppColors.outline)),
               child: InkWell(
                 customBorder: const StadiumBorder(),
-                onTap: () => setState(() => _src = s),
+                onTap: () => setState(() {
+                  _picked = true;
+                  _src = s;
+                }),
                 child: SizedBox(
                   height: 40,
                   child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
@@ -93,6 +97,13 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
     final body = Loader<List<Commitment>>(
       load: (b) => b.commitments(team: forMember, memberId: widget.memberId),
       builder: (context, everything, reload) {
+        // Open on a source with commitments waiting for review (e.g. after a meeting).
+        if (!_picked && !forMember) {
+          final waiting = everything.where((c) => c.status == CommitmentStatus.pendingReview).map(_sourceOf).toSet();
+          if (waiting.isNotEmpty && !waiting.contains(_src)) {
+            _src = _Source.values.firstWhere(waiting.contains);
+          }
+        }
         // Where each commitment came from; hand-added ones count with calls.
         bool shown(Commitment c) => forMember || _sourceOf(c) == _src;
         final all = everything.where(shown).toList();
@@ -113,7 +124,8 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
           groups.add(('Cancelled', mine.where((c) => c.status == CommitmentStatus.cancelled).toList()));
         } else {
           final live = mine.where((c) => c.isLive && !c.isOverdue).toList();
-          groups.add(('Needs your review', mine.where((c) => c.status == CommitmentStatus.pendingReview).toList()));
+          // Everything waiting for review: my promises and the ones made to me.
+          groups.add(('Needs your review', all.where((c) => c.status == CommitmentStatus.pendingReview).toList()));
           groups.add(('Overdue', mine.where((c) => c.isLive && c.isOverdue).toList()));
           groups.add(('Due today', live.where((c) => c.dueAt != null && c.dueAt!.isBefore(endOfToday)).toList()));
           groups.add((

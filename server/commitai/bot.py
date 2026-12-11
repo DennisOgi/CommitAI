@@ -308,7 +308,16 @@ class CallBot:
             if self.record and self.cfg.get("keep_audio", True):
                 await self.transport.stop_recording()
             await self._post_event("ended")
-            if self.record or self.voicemail_greeting:
+            if self.group and self.record:
+                # A meeting is read once and shared out by the server, so everyone's copy agrees.
+                joined = [{"user_id": uid, "call_id": cid} for uid, cid in self.employees.items() if uid in self.ever.values()]
+                if joined:
+                    segs = [{"user_id": self.ever.get(pid), "name": self.names.get(pid), "text": text,
+                             "offset_ms": off, "present": sorted(present)} for pid, text, off, present in self.segments]
+                    r = await self.api.post(f"/internal/meetings/{self.call_id}/complete",
+                                            json={"segments": segs, "participants": joined})
+                    logger.info(f"posted meeting transcript ({len(joined)} people): {r.status_code}")
+            elif self.record or self.voicemail_greeting:
                 for employee_uid, call_id in self.employees.items():
                     if self.group and employee_uid not in self.ever.values():
                         continue   # invited to the meeting but never joined: nothing of theirs to send

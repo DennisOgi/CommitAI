@@ -1763,6 +1763,135 @@ async def bot_complete(call_id: str, body: BotComplete):
     return await process_transcript(call_id, segments, body.voicemail)
 
 
+class MeetingSegmentIn(BaseModel):
+    user_id: str | None = Field(default=None, max_length=64)      # who said it (None: unknown)
+    name: str | None = Field(default=None, max_length=120)
+    text: str
+    offset_ms: int
+    present: list[str] = Field(default_factory=list)              # who was in the meeting then
+
+
+class MeetingParticipantIn(BaseModel):
+    user_id: str = Field(max_length=64)
+    call_id: str = Field(max_length=64)
+
+
+class MeetingComplete(BaseModel):
+    segments: list[MeetingSegmentIn]
+    participants: list[MeetingParticipantIn]
+
+
+def _norm(t: str) -> str:
+    return " ".join("".join(ch.lower() if ch.isalnum() else " " for ch in t).split())
+
+
+def _speaker_of(quote: str, offset: int | None, segs: list[MeetingSegmentIn]) -> MeetingSegmentIn | None:
+    """The line a commitment's quote comes from (the closest match in time if it appears twice)."""
+    q = _norm(quote)
+    if not q:
+        return None
+    hits = [s for s in segs if q in _norm(s.text) or (len(_norm(s.text)) > 12 and _norm(s.text) in q)]
+    if not hits:
+        words = set(q.split())
+        scored = [(len(words & set(_norm(s.text).split())) / max(1, len(words)), s) for s in segs]
+        best = max(scored, key=lambda x: x[0], default=(0, None))
+        hits = [best[1]] if best[0] >= .6 else []
+    if not hits:
+        return None
+    return min(hits, key=lambda s: abs(s.offset_ms - (offset if offset is not None else s.offset_ms)))
+
+
+@app.post("/internal/meetings/{call_id}/complete", dependencies=[InternalOnly])
+async def meeting_complete(call_id: str, body: MeetingComplete):
+    """A meeting's transcript, read ONCE, then shared out: everyone who took part gets the same
+    commitments, each from their own side (their own promises as "I promised", the others' as
+    "they promised"), and only for what was said while they were there. Who promised is taken
+    from the transcript line the promise was said in, not guessed per person, so the copies
+    always agree."""
+    legs = []
+    for p in body.participants:
+        leg = await db.get("calls", id=p.call_id)
+        if leg and leg["user_id"] == p.user_id and leg.get("group_call") and is_recorded(leg) and leg.get("answered_at"):
+            legs.append(leg)
+    if not legs or not body.segments:
+        for leg in legs:
+            await db.update("calls", {"processing": "done", "summary": "Nothing was said in this meeting."}, id=leg["id"])
+        return {"participants": len(legs), "commitments": 0}
+    for leg in legs:
+        await db.update("calls", {"processing": "processing"}, id=leg["id"])
+
+    # Read it once, from the point of view of one participant (the host when they track it).
+    view = next((l for l in legs if l["direction"] == "outbound"), legs[0])
+    me = view["user_id"]
+    names = {s.user_id: s.name for s in body.segments if s.user_id and s.name}
+    neutral = [Segment(speaker="employee" if s.user_id == me else "client", offset_ms=s.offset_ms,
+                       text=s.text if s.user_id == me else f"[{s.name or 'Someone'}] {s.text}")
+               for s in body.segments]
+    neutral = merge_fragments(neutral)
+    org = (await db.get("organizations", id=view["org_id"]) if view.get("org_id") else None) or {}
+    try:
+        result = await extract(neutral, parse_dt(view.get("answered_at") or view["started_at"]),
+                               tz=org.get("timezone", "Africa/Lagos"), employee_name=await name_of(me),
+                               client_name="the other people in the meeting", medium="meeting",
+                               personal=view.get("mode") == "personal")
+    except Exception:
+        for leg in legs:
+            await db.update("calls", {"processing": "failed"}, id=leg["id"])
+        raise
+
+    findings = []
+    for c in result.commitments:
+        line = _speaker_of(c.quote, c.quote_offset_ms, body.segments)
+        promiser = line.user_id if line and line.user_id else (me if c.owner == "employee" else None)
+        others = {s.user_id for s in body.segments if s.user_id and s.user_id != me}
+        if promiser is None and c.owner == "client" and len(others) == 1:
+            promiser = next(iter(others))     # only one other person spoke: it was them
+        present = set(line.present) if line and line.present else None
+        findings.append((c, promiser, present))
+
+    created_total = 0
+    for leg in legs:
+        uid = leg["user_id"]
+        for old in await db.select("commitments", call_id=leg["id"], status="pending_review"):
+            await db.delete("commitment_events", commitment_id=old["id"])
+            await db.delete("commitments", id=old["id"])
+        await db.delete("transcript_segments", call_id=leg["id"])
+        if leg.get("mode") == "corporate":
+            # Work: keep the transcript (labelled from this person's side) for the company record.
+            mine = [{"call_id": leg["id"], "speaker": "employee" if s.user_id == uid else "client",
+                     "text": s.text if s.user_id == uid else f"[{s.name or 'Someone'}] {s.text}", "offset_ms": s.offset_ms}
+                    for s in body.segments if not s.present or uid in s.present]
+            if mine:
+                await db.insert("transcript_segments", mine)
+        created = []
+        for c, promiser, present in findings:
+            if present is not None and uid not in present:
+                continue   # said before they joined or after they left
+            due_at = c.due_at
+            try:
+                due_at = valid_iso(due_at)
+            except HTTPException:
+                due_at = None
+            title = c.title
+            first = (names.get(promiser) or "").split(" ")[0]
+            if promiser == uid and first and title.lower().startswith(first.lower() + " to "):
+                title = title[len(first) + 4:].strip().capitalize()   # "Stella to send money" -> "Send money" for Stella
+            created.append(await _new_commitment(
+                {**leg, "counterpart_name": (names.get(promiser) if promiser and promiser != uid else leg.get("counterpart_name"))},
+                title=title[:200], detail=c.detail, quote=c.quote, quote_offset_ms=c.quote_offset_ms,
+                due_at=due_at, due_text=c.due_text, category=c.category if c.category in CATEGORIES else "other",
+                priority=c.priority, confidence=max(0.0, min(1.0, float(c.confidence))),
+                owner="employee" if promiser == uid else "client", status="pending_review"))
+            await _event(created[-1]["id"], None, "created", {"title": created[-1]["title"], "source": "ai"})
+        await db.update("calls", {"processing": "done", "summary": result.summary, "sentiment": result.sentiment}, id=leg["id"])
+        if created:
+            await pusher.send(await device_tokens(uid), data={"type": "review_call", "call_id": leg["id"]},
+                              title=f"{len(created)} commitment{'s' if len(created) != 1 else ''} from your meeting",
+                              body="Tap to review and approve.")
+        created_total += len(created)
+    return {"participants": len(legs), "commitments": created_total}
+
+
 async def process_transcript(call_id: str, segments: list[Segment], voicemail: bool = False) -> dict:
     call = await db.get("calls", id=call_id)
     if not call or not is_recorded(call):

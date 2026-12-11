@@ -61,6 +61,32 @@ class ReminderService {
   );
 
   /// A new chat message (one notification per conversation, replaced by the latest).
+  static const _reviews = NotificationDetails(
+    android: AndroidNotificationDetails(
+      'commitments_ready',
+      'Commitments to review',
+      channelDescription: 'Commitments found in your calls, meetings and chats',
+      importance: Importance.high,
+      priority: Priority.high,
+    ),
+    iOS: DarwinNotificationDetails(),
+  );
+
+  /// New commitments found in a call or meeting (one notification per call).
+  Future<void> showReview({required String callId, required int count, required String what}) async {
+    if (!supported) return;
+    try {
+      await _init();
+      await _plugin.show(
+        id: 800000 + callId.hashCode.abs() % 99999,
+        title: '$count commitment${count == 1 ? '' : 's'} from your $what',
+        body: 'Tap to review and approve.',
+        notificationDetails: _reviews,
+        payload: 'review:$callId',
+      );
+    } catch (_) {}
+  }
+
   Future<void> showMessage({required String conversationId, required String otherId, required String from, required String text}) async {
     if (!supported) return;
     try {

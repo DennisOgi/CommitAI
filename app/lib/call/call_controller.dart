@@ -180,7 +180,7 @@ class CallController extends ChangeNotifier {
     meeting = incoming.group;
     video = incoming.video;
     cameraOn = withCamera;
-    speaker = incoming.video;
+    speaker = incoming.video || incoming.group; // video calls and meetings: loudspeaker
     peerName = incoming.callerName.split(' · ').first;
     peerDetail = incoming.callerName.contains(' · ') ? incoming.callerName.split(' · ').last : '';
     phase = CallPhase.connecting;
@@ -263,7 +263,7 @@ class CallController extends ChangeNotifier {
       engine.dispose();
       return;
     }
-    if (video) unawaited(engine.setSpeaker(true));
+    if (speaker) unawaited(engine.setSpeaker(true)); // match the sound to what the screen shows
     if (!outbound) _connected();
   }
 
