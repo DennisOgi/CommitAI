@@ -117,9 +117,9 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   List<_Tab> _tabs(AppState app) => [
-        _Tab('Calls', Icons.history_rounded, Icons.history_rounded, () => const RecentsScreen()),
+        _Tab('Calls', Icons.call_outlined, Icons.call_rounded, () => const RecentsScreen()),
         if (app.chat != null) _Tab('Chats', Icons.chat_bubble_outline_rounded, Icons.chat_bubble_rounded, () => const ChatsScreen()),
-        _Tab(app.corporate ? 'Clients' : 'Contacts', Icons.people_outline_rounded, Icons.people_rounded, () => const ContactsScreen()),
+        _Tab(app.corporate ? 'Clients' : 'Contacts', Icons.contacts_outlined, Icons.contacts_rounded, () => const ContactsScreen()),
         _Tab('Meeting', Icons.groups_outlined, Icons.groups_rounded, () => const SizedBox.shrink(),
             action: (context) => showMeetingSheet(context)),
         // Personal mode has commitments too (from recorded personal calls, private to the user).

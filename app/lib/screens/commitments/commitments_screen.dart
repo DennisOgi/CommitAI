@@ -6,6 +6,7 @@ import '../../widgets/common.dart';
 import '../../widgets/loader.dart';
 import '../../widgets/tiles.dart';
 import '../agenda/agenda_screen.dart';
+import '../home/invite.dart';
 import 'commitment_detail_screen.dart';
 
 /// "Commitments": everything you (or, for a manager drilling in, a team member) committed to.
@@ -148,11 +149,12 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
                     child: IconButton(
                       tooltip: 'Calendar and reminders',
                       icon: const Icon(Icons.calendar_month_rounded),
-                      onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => Scaffold(
-                        appBar: AppBar(),
-                        extendBodyBehindAppBar: false,
-                        body: const AgendaScreen(),
-                      ))),
+                      onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                          builder: (_) => Scaffold(
+                                appBar: AppBar(),
+                                extendBodyBehindAppBar: false,
+                                body: const AgendaScreen(),
+                              ))),
                     ),
                   ),
                 ]),
@@ -164,6 +166,29 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
                   for (final s in _Source.values)
                     s: everything.where((c) => _sourceOf(c) == s && (c.isLive || c.status == CommitmentStatus.pendingReview)).length,
                 }),
+              ),
+            if (!forMember)
+              // What Commit Call does with calls, chats and meetings; tap to invite people.
+              Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: Material(
+                  color: Theme.of(context).colorScheme.primary.withValues(alpha: .08),
+                  borderRadius: BorderRadius.circular(16),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const InviteScreen())),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+                      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Icon(Icons.verified_rounded, size: 18, color: Theme.of(context).colorScheme.primary),
+                        const SizedBox(width: 10),
+                        const Expanded(child: Text(commitNotice, style: TextStyle(fontSize: 13, height: 1.35))),
+                        const SizedBox(width: 6),
+                        Icon(Icons.share_rounded, size: 18, color: Theme.of(context).colorScheme.primary),
+                      ]),
+                    ),
+                  ),
+                ),
               ),
             ...[
               Card(

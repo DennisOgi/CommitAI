@@ -434,17 +434,17 @@ class EmptyState extends StatelessWidget {
   final String body;
   final Widget? action;
 
-  static const _rings = [(168.0, .05), (124.0, .09), (84.0, .16)];
+  static const _rings = [(104.0, .05), (78.0, .09), (54.0, .16)];
 
   @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 40),
+      padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         SizedBox(
-          width: 168,
-          height: 168,
+          width: 104,
+          height: 104,
           child: Stack(alignment: Alignment.center, children: [
             for (final (size, alpha) in _rings)
               Container(
@@ -457,20 +457,20 @@ class EmptyState extends StatelessWidget {
                 ),
               ),
             Container(
-              width: 56,
-              height: 56,
+              width: 40,
+              height: 40,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 gradient: LinearGradient(
                     colors: [accent, Color.lerp(accent, Colors.white, .3)!], begin: Alignment.topLeft, end: Alignment.bottomRight),
                 boxShadow: [BoxShadow(color: accent.withValues(alpha: .4), blurRadius: 24)],
               ),
-              child: Icon(icon, color: Theme.of(context).colorScheme.onPrimary, size: 26),
+              child: Icon(icon, color: Theme.of(context).colorScheme.onPrimary, size: 20),
             ),
           ]),
         ),
-        const SizedBox(height: 20),
-        Text(title, style: AppType.display(24, weight: FontWeight.w500), textAlign: TextAlign.center),
+        const SizedBox(height: 12),
+        Text(title, style: AppType.display(20, weight: FontWeight.w500), textAlign: TextAlign.center),
         const SizedBox(height: 8),
         ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 320),

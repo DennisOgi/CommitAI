@@ -80,29 +80,35 @@ class RecentsScreen extends StatelessWidget {
                   onTap: () => c.group
                       ? showMeetingRecentSheet(context, c, hasDetail: c.processing != null && c.processing != 'not_applicable' && !c.missed)
                       : showPersonSheet(
-                    context,
-                    name: c.counterpartName,
-                    phone: c.counterpartNumber,
-                    userId: c.counterpartUserId,
-                    contactId: c.contactId,
-                    callId: c.id,
-                    callHasDetail: c.mode == AppMode.corporate && !c.missed,
-                    isClient: c.mode == AppMode.corporate,
-                  ),
+                          context,
+                          name: c.counterpartName,
+                          phone: c.counterpartNumber,
+                          userId: c.counterpartUserId,
+                          contactId: c.contactId,
+                          callId: c.id,
+                          callHasDetail: c.mode == AppMode.corporate && !c.missed,
+                          isClient: c.mode == AppMode.corporate,
+                        ),
                   onCall: () => c.group
                       ? (c.participants.isEmpty
                           ? showMeetingRecentSheet(context, c)
                           : placeMeeting(context,
                               title: c.counterpartName, userIds: [for (final p in c.participants) p.userId], video: c.video))
-                      : placeCall(
-                    context,
-                    name: c.counterpartName,
-                    pstn: c.channel != CallChannel.app,
-                    phone: c.counterpartNumber,
-                    calleeUserId: c.channel == CallChannel.app ? c.counterpartUserId : null,
-                    contactId: c.contactId,
-                    isClient: c.mode == AppMode.corporate,
-                  ),
+                      : c.channel == CallChannel.app && c.counterpartUserId != null
+                          ? showCallChoice(context,
+                              name: c.counterpartName,
+                              userId: c.counterpartUserId!,
+                              contactId: c.contactId,
+                              isClient: c.mode == AppMode.corporate)
+                          : placeCall(
+                              context,
+                              name: c.counterpartName,
+                              pstn: c.channel != CallChannel.app,
+                              phone: c.counterpartNumber,
+                              calleeUserId: c.channel == CallChannel.app ? c.counterpartUserId : null,
+                              contactId: c.contactId,
+                              isClient: c.mode == AppMode.corporate,
+                            ),
                 ),
           ]),
         );

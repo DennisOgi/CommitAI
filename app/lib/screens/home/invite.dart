@@ -7,11 +7,13 @@ import '../../models/models.dart';
 import '../../state/app_state.dart';
 import '../../widgets/common.dart';
 
+/// Shown under Calls / Chats / Meetings, and sent as the invite.
+const commitNotice = 'Let’s talk, chat and hold virtual meetings on CommitCall app so we can keep track of all that we agree: Download the app and sign up now.';
+
 /// The invite text, with the download link when one is set on the server (INVITE_URL).
 String inviteMessage(AppState app) {
   final url = app.session?.inviteUrl;
-  return 'Let’s talk on Commit Call: free calls, video, meetings and messages.'
-      '${url != null && url.isNotEmpty ? ' Get it here: $url' : ' Download Commit Call and sign up with your number.'}';
+  return url != null && url.isNotEmpty ? '$commitNotice $url' : commitNotice;
 }
 
 /// International digits for WhatsApp ("0803 123 4567" -> "2348031234567"). WhatsApp only
