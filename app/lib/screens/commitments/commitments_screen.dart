@@ -6,7 +6,7 @@ import '../../widgets/common.dart';
 import '../../widgets/loader.dart';
 import '../../widgets/tiles.dart';
 import '../agenda/agenda_screen.dart';
-import '../home/invite.dart';
+import 'commit_notice.dart';
 import 'commitment_detail_screen.dart';
 
 /// "Commitments": everything you (or, for a manager drilling in, a team member) committed to.
@@ -161,35 +161,15 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
               ),
             if (!forMember)
               Padding(
-                padding: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.only(bottom: 8),
                 child: _filters(context, {
                   for (final s in _Source.values)
                     s: everything.where((c) => _sourceOf(c) == s && (c.isLive || c.status == CommitmentStatus.pendingReview)).length,
                 }),
               ),
             if (!forMember)
-              // What Commit Call does with calls, chats and meetings; tap to invite people.
-              Padding(
-                padding: const EdgeInsets.only(bottom: 14),
-                child: Material(
-                  color: Theme.of(context).colorScheme.primary.withValues(alpha: .08),
-                  borderRadius: BorderRadius.circular(16),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(16),
-                    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const InviteScreen())),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
-                      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Icon(Icons.verified_rounded, size: 18, color: Theme.of(context).colorScheme.primary),
-                        const SizedBox(width: 10),
-                        const Expanded(child: Text(commitNotice, style: TextStyle(fontSize: 13, height: 1.35))),
-                        const SizedBox(width: 6),
-                        Icon(Icons.share_rounded, size: 18, color: Theme.of(context).colorScheme.primary),
-                      ]),
-                    ),
-                  ),
-                ),
-              ),
+              // What Commit Call keeps track of (quiet, under the source chips).
+              const Padding(padding: EdgeInsets.only(bottom: 16), child: CommitNotice()),
             ...[
               Card(
                 child: Padding(
