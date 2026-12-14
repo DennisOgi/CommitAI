@@ -47,6 +47,7 @@ def _account() -> dict | None:
 class Pusher:
     def __init__(self) -> None:
         self._creds = None
+        self.status = "off"       # off | key_unreadable | not_checked | ready | refused | unreachable
         self.project = settings.fcm_project_id
         self._lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
@@ -56,10 +57,12 @@ class Pusher:
 
                 self._creds = service_account.Credentials.from_service_account_info(info, scopes=[_SCOPE])
                 self.project = self.project or info.get("project_id", "")
+                self.status = "not_checked"
         except Exception as e:  # noqa: BLE001
             # Never log the exception itself: it can quote the key.
             log.error("FCM credentials could not be loaded (%s); pushes will only be logged", type(e).__name__)
             self._creds = None
+            self.status = "key_unreadable"
 
     @property
     def enabled(self) -> bool:
@@ -73,6 +76,30 @@ class Pusher:
             if not self._creds.valid:
                 await asyncio.to_thread(self._creds.refresh, Request())   # blocking HTTP
             return self._creds.token
+
+    async def check(self) -> str:
+        """At start-up: does Google accept the key for this project? A trial send ("validate_only", to
+        a made-up phone) reaches nobody; being told the phone is invalid means everything else is right."""
+        if not self.enabled:
+            return self.status
+        try:
+            from google.auth.exceptions import RefreshError
+
+            try:
+                access = await self._access_token()
+            except RefreshError:
+                self.status = "refused"
+            else:
+                async with httpx.AsyncClient(timeout=10) as http:
+                    r = await http.post(f"https://fcm.googleapis.com/v1/projects/{self.project}/messages:send",
+                                        json={"validate_only": True, "message": {"token": "start-up-check"}},
+                                        headers={"Authorization": f"Bearer {access}"})
+                self.status = "ready" if r.status_code in (200, 400) else "refused" if r.status_code < 500 else "unreachable"
+        except Exception as e:  # noqa: BLE001
+            log.warning("push check failed: %s", type(e).__name__)
+            self.status = "unreachable"
+        log.info("push: %s", self.status)
+        return self.status
 
     @staticmethod
     def message(token: str, data: dict[str, str], title: str | None, body: str | None,

@@ -108,6 +108,40 @@ def test_the_pasted_key_is_enough(monkeypatch):
     assert not push.Pusher().enabled                                           # starts anyway, without push
 
 
+def test_start_up_check_says_what_is_wrong(monkeypatch):
+    class Answer:
+        def __init__(self, code):
+            self.code = code
+
+        def __call__(self, **_kw):
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def post(self, _url, json, headers):
+            assert json["validate_only"] is True                              # never reaches a real phone
+            return type("R", (), {"status_code": self.code})()
+
+    assert asyncio.run(push.Pusher().check()) == "off"
+    paste(monkeypatch, "{oops")
+    assert asyncio.run(push.Pusher().check()) == "key_unreadable"
+    paste(monkeypatch, json.dumps(_key()))
+    for code, status in ((400, "ready"), (403, "refused"), (503, "unreachable")):
+        async def go():
+            p = push.Pusher()
+
+            async def token():
+                return "t"
+            p._access_token = token
+            return await p.check()
+        monkeypatch.setattr(push.httpx, "AsyncClient", Answer(code))
+        assert asyncio.run(go()) == status
+
+
 def test_a_google_failure_never_breaks_a_call(monkeypatch):
     paste(monkeypatch, json.dumps(_key()))
 

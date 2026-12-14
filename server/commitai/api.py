@@ -85,7 +85,9 @@ async def lifespan(_: FastAPI):
     log.info("Commit Call API starting (env=%s, store=%s, daily=%s, llm=%s, bots=%s)", settings.app_env,
              type(db).__name__, daily.enabled, settings.ai_provider or "off (rule-based)", settings.bots_enabled)
     task = asyncio.create_task(run_scheduler(db))
+    push_check = asyncio.create_task(pusher.check())   # never holds up the start
     yield
+    push_check.cancel()
     task.cancel()
 
 
@@ -239,8 +241,8 @@ async def can_view_call(user_id: str, call: dict) -> bool:
 @app.get("/health")
 async def health():
     if settings.is_production:
-        return {"ok": True}
-    return {"ok": True, "env": settings.app_env, "store": type(db).__name__, "daily": daily.enabled,
+        return {"ok": True, "push": pusher.status}
+    return {"ok": True, "push": pusher.status, "env": settings.app_env, "store": type(db).__name__, "daily": daily.enabled,
             "llm": settings.ai_provider, "bots": settings.bots_enabled, "dev_auth": settings.dev_auth}
 
 
