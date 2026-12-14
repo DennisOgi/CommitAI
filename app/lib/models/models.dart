@@ -1,3 +1,7 @@
+import 'planned_call.dart';
+
+export 'planned_call.dart';
+
 // Plain data classes mirroring the API (snake_case JSON).
 
 enum AppMode { personal, corporate }
@@ -349,7 +353,11 @@ class Commitment {
     this.source = 'call',
     this.conversationId,
     this.messageId,
+    this.action,
   });
+
+  /// What Commit Call can do about it (make the call), on the user's own commitments.
+  final CallAction? action;
 
   final String id;
   String title;
@@ -404,6 +412,7 @@ class Commitment {
         source: j['source'] ?? (j['call_id'] == null ? 'manual' : 'call'),
         conversationId: j['conversation_id'],
         messageId: j['message_id'],
+        action: CallAction.fromJson(j['action'] as Map<String, dynamic>?),
       );
 }
 

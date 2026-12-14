@@ -10,6 +10,7 @@ import 'screens/agenda/reminder_call_screen.dart';
 import 'screens/call/incoming_call_screen.dart';
 import 'screens/call/post_call_review_screen.dart';
 import 'screens/chat/chat_screen.dart';
+import 'screens/commitments/planned_call.dart';
 import 'services/reminder_service.dart';
 import 'screens/home/home_shell.dart';
 import 'services/push_service.dart';
@@ -46,6 +47,10 @@ class _CommitAppState extends State<CommitApp> with WidgetsBindingObserver {
         _onReminder(payload, action);
         return;
       }
+      if (payload.startsWith('plan:')) {
+        _openPlanned(payload.substring(5));
+        return;
+      }
       if (!payload.startsWith('chat:')) return;
       final parts = payload.substring(5).split('|');
       if (parts.length < 3) return;
@@ -72,11 +77,38 @@ class _CommitAppState extends State<CommitApp> with WidgetsBindingObserver {
     }
   }
 
+  /// Opened from a notification: wait (briefly) for sign-in and the first screen.
+  Future<BuildContext?> _ready() async {
+    for (var i = 0; i < 40 && (state.status != AuthStatus.ready || navigatorKey.currentState == null); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    if (state.status != AuthStatus.ready) return null;
+    return navigatorKey.currentState?.overlay?.context;
+  }
+
+  /// News about a planned call was tapped: show it, with what can be done.
+  Future<void> _openPlanned(String id) async {
+    if (await _ready() == null) return;
+    await state.syncPlannedCalls();
+    final p = state.plannedCalls.value.where((x) => x.id == id && x.active).firstOrNull;
+    final ctx = navigatorKey.currentState?.overlay?.context;
+    if (p != null && ctx != null && ctx.mounted) await showPlannedCall(ctx, p);
+  }
+
   bool _reminderOnScreen = false;
 
   /// A reminder notification was tapped, or its Done / Snooze button pressed.
   Future<void> _onReminder(String payload, String? action) async {
     final parts = payload.split(':');
+    if (parts.length > 2 && parts[1] == 'p' && (action == 'callnow' || action == 'snooze')) {
+      final ctx = await _ready();
+      if (action == 'callnow') {
+        if (ctx != null && ctx.mounted) await makePlannedCall(ctx, parts[2]);
+      } else {
+        await snoozePlannedCall(state, payload);
+      }
+      return;
+    }
     if (action == 'snooze') {
       await ReminderService.instance.snooze(payload);
       return;

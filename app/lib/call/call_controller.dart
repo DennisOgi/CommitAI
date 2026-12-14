@@ -108,6 +108,7 @@ class CallController extends ChangeNotifier {
     String? contactId,
     bool isClient = false,
     bool video = false,
+    String? scheduledCallId,
   }) async {
     if (busy || !await _micOk()) return error;
     if (video && !await _cameraOk()) return error;
@@ -123,7 +124,8 @@ class CallController extends ChangeNotifier {
     notifyListeners();
     try {
       final start = await backend.startCall(
-          pstn: pstn, phone: phone, calleeUserId: calleeUserId, contactId: contactId, displayName: name, video: video && !pstn);
+          pstn: pstn, phone: phone, calleeUserId: calleeUserId, contactId: contactId, displayName: name, video: video && !pstn,
+          scheduledCallId: scheduledCallId);
       if (_abandoned(attempt)) {
         if (start.decision == 'ring') await _abandon(start.call.id);
         return null;

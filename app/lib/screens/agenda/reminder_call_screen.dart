@@ -11,6 +11,7 @@ import '../../models/models.dart';
 import '../../services/reminder_service.dart';
 import '../../state/app_state.dart';
 import '../../widgets/common.dart';
+import '../commitments/planned_call.dart';
 
 /// A high-priority reminder, shown like an incoming call: the phone rings until you answer.
 /// [payload] is the notification's "remind:<kind>:<id>:<due ms>:<style>:<what>".
@@ -74,20 +75,37 @@ class _ReminderCallScreenState extends State<ReminderCallScreen> with SingleTick
     }
   }
 
+  /// An approved call: answered, so now Commit Call rings the other person.
+  Future<void> _callNow() async {
+    HapticFeedback.mediumImpact();
+    await CallService.stopRing();
+    if (!mounted) return;
+    final nav = Navigator.of(context);
+    nav.pop();
+    final ctx = nav.overlay?.context;
+    if (ctx != null && ctx.mounted) await makePlannedCall(ctx, _id);
+  }
+
   Future<void> _snooze() async {
     await CallService.stopRing();
-    await ReminderService.instance.snooze(widget.payload);
+    if (!mounted) return;
+    if (_kind == 'p') {
+      await snoozePlannedCall(AppScope.read(context), widget.payload);
+    } else {
+      await ReminderService.instance.snooze(widget.payload);
+    }
     if (mounted) {
       Navigator.of(context).pop();
-      toast(context, 'I’ll remind you again in 10 minutes', icon: Icons.snooze_rounded);
+      toast(context, _kind == 'p' ? 'I’ll ring you again in 10 minutes' : 'I’ll remind you again in 10 minutes', icon: Icons.snooze_rounded);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    const red = Color(0xFFF26B5B);
+    final planned = _kind == 'p';
+    final red = planned ? AppColors.success : const Color(0xFFF26B5B);
     final due = _due;
-    final label = switch (_kind) { 'c' => 'Commitment due', 'e' => 'Appointment', _ => 'Reminder' };
+    final label = switch (_kind) { 'p' => 'Time to call', 'c' => 'Commitment due', 'e' => 'Appointment', _ => 'Reminder' };
     return PopScope(
       canPop: false,
       child: Scaffold(
@@ -98,7 +116,7 @@ class _ReminderCallScreenState extends State<ReminderCallScreen> with SingleTick
           child: SafeArea(
             child: Column(children: [
               const SizedBox(height: 28),
-              const Pill('Commit Call reminder', color: red, icon: Icons.phone_in_talk_rounded),
+              Pill(planned ? 'The call you approved' : 'Commit Call reminder', color: red, icon: Icons.phone_in_talk_rounded),
               const Spacer(),
               AnimatedBuilder(
                 animation: _pulse,
@@ -121,7 +139,7 @@ class _ReminderCallScreenState extends State<ReminderCallScreen> with SingleTick
                       decoration: BoxDecoration(color: red, shape: BoxShape.circle, boxShadow: [BoxShadow(color: red.withValues(alpha: .5), blurRadius: 30)]),
                       child: Transform.rotate(
                         angle: math.sin(_pulse.value * math.pi * 8) * .15,
-                        child: const Icon(Icons.alarm_rounded, color: Colors.white, size: 52),
+                        child: Icon(planned ? Icons.phone_forwarded_rounded : Icons.alarm_rounded, color: Colors.white, size: 52),
                       ),
                     ),
                   ]),
@@ -136,13 +154,16 @@ class _ReminderCallScreenState extends State<ReminderCallScreen> with SingleTick
               ),
               if (due != null && due.millisecondsSinceEpoch > 0) ...[
                 const SizedBox(height: 8),
-                Text('${_kind == 'e' ? 'Starts' : 'Due'} ${due.hour.toString().padLeft(2, '0')}:${due.minute.toString().padLeft(2, '0')}',
+                Text('${planned ? 'Planned for' : _kind == 'e' ? 'Starts' : 'Due'} ${due.hour.toString().padLeft(2, '0')}:${due.minute.toString().padLeft(2, '0')}',
                     style: const TextStyle(color: AppColors.textDim, fontSize: 16)),
               ],
               const Spacer(flex: 2),
               Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
                 _Big(icon: Icons.snooze_rounded, label: 'Snooze 10 min', color: AppColors.surfaceHigh, onTap: _snooze),
-                _Big(
+                if (planned)
+                  _Big(icon: Icons.call_rounded, label: 'Call now', color: AppColors.success, onTap: _callNow)
+                else
+                  _Big(
                     icon: _kind == 'e' ? Icons.check_rounded : Icons.task_alt_rounded,
                     label: _kind == 'e' ? 'Got it' : 'Done',
                     color: AppColors.success,
@@ -153,7 +174,18 @@ class _ReminderCallScreenState extends State<ReminderCallScreen> with SingleTick
                           }
                         : _done),
               ]),
-              const SizedBox(height: 48),
+              SizedBox(height: planned ? 18 : 48),
+              if (planned) ...[
+                // Not calling isn't cancelling: it stays in Commitments, to call later or cancel there.
+                TextButton(
+                  onPressed: () async {
+                    await CallService.stopRing();
+                    if (context.mounted) Navigator.of(context).pop();
+                  },
+                  child: const Text('Not now', style: TextStyle(color: AppColors.textDim)),
+                ),
+                const SizedBox(height: 12),
+              ],
             ]),
           ),
         ),

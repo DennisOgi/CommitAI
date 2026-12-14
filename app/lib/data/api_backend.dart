@@ -137,7 +137,7 @@ class ApiBackend extends Backend {
   Future<List<CallRecord>> calls() async => [for (final c in await _req('GET', '/v1/calls')) CallRecord.fromJson(c)];
 
   @override
-  Future<CallStart> startCall({bool pstn = false, String? calleeUserId, String? phone, String? contactId, String? displayName, bool video = false}) async =>
+  Future<CallStart> startCall({bool pstn = false, String? calleeUserId, String? phone, String? contactId, String? displayName, bool video = false, String? scheduledCallId}) async =>
       CallStart.fromJson(await _req('POST', '/v1/calls', body: {
         'channel': pstn ? 'pstn' : 'app',
         'callee_user_id': calleeUserId,
@@ -145,7 +145,20 @@ class ApiBackend extends Backend {
         'contact_id': contactId,
         'display_name': displayName,
         if (video) 'video': true,
+        if (scheduledCallId != null) 'scheduled_call_id': scheduledCallId,
       }));
+
+  @override
+  Future<PlannedCall> planCall(String commitmentId, DateTime at, {bool video = false}) async => PlannedCall.fromJson(
+      await _req('POST', '/v1/commitments/$commitmentId/call', body: {'at': at.toUtc().toIso8601String(), 'video': video}));
+
+  @override
+  Future<List<PlannedCall>> plannedCalls() async =>
+      [for (final j in await _req('GET', '/v1/scheduled-calls')) PlannedCall.fromJson(j)];
+
+  @override
+  Future<PlannedCall> changePlannedCall(String id, Map<String, dynamic> change) async =>
+      PlannedCall.fromJson(await _req('PATCH', '/v1/scheduled-calls/$id', body: change));
 
   @override
   Future<AcceptResult> acceptCall(String callId) async {

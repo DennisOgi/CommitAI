@@ -5,6 +5,7 @@ import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../agenda/agenda.dart';
+import '../core/format.dart';
 import '../models/models.dart';
 
 /// Deadline reminders scheduled on the phone itself.
@@ -175,6 +176,110 @@ class ReminderService {
     iOS: const DarwinNotificationDetails(presentSound: true, interruptionLevel: InterruptionLevel.timeSensitive),
   );
 
+  /// Time to make an approved call: rings like [_call], with "Call now" on it.
+  static final _planned = NotificationDetails(
+    android: AndroidNotificationDetails(
+      'planned_call',
+      'Calls you approved',
+      channelDescription: 'Rings when it’s time for a call you asked Commit Call to make',
+      importance: Importance.max,
+      priority: Priority.max,
+      category: AndroidNotificationCategory.alarm,
+      fullScreenIntent: true,
+      sound: const UriAndroidNotificationSound('content://settings/system/ringtone'),
+      audioAttributesUsage: AudioAttributesUsage.alarm,
+      enableVibration: true,
+      vibrationPattern: Int64List.fromList([0, 900, 600, 900, 600, 900]),
+      additionalFlags: Int32List.fromList([4]),
+      ongoing: true,
+      autoCancel: false,
+      timeoutAfter: 90000,
+      visibility: NotificationVisibility.public,
+      actions: const [
+        AndroidNotificationAction('callnow', 'Call now', showsUserInterface: true, cancelNotification: true),
+        AndroidNotificationAction('snooze', 'In 10 min', showsUserInterface: true, cancelNotification: true),
+      ],
+    ),
+    iOS: const DarwinNotificationDetails(presentSound: true, interruptionLevel: InterruptionLevel.timeSensitive),
+  );
+
+  static const _plannedKey = 'reminder_ids_planned', _plannedSig = 'reminder_sig_planned';
+
+  /// Set the alarms for planned calls: mine ring at the time; for ones made to me, a beep 5 minutes
+  /// before. Nothing is touched when nothing changed, so a check never silences one that's ringing.
+  Future<void> syncPlanned(List<PlannedCall> all) async {
+    if (!supported) return;
+    try {
+      final now = DateTime.now();
+      final due = all.where((p) => p.active && p.response != 'declined').toList();
+      final sig = due.map((p) => '${p.id}@${p.at.millisecondsSinceEpoch}').join(',');
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getString(_plannedSig) == sig) return;
+      await _init();
+      final before = {for (final s in prefs.getStringList(_plannedKey) ?? const <String>[]) s};
+      final ids = <String>{};
+      for (final p in due) {
+        final at = p.outgoing ? p.at : p.at.subtract(const Duration(minutes: 5));
+        final nid = _hash('p:${p.id}');
+        if (!at.isAfter(now)) {
+          // Ringing or just rung: leave it alone.
+          if (p.at.isAfter(now.subtract(const Duration(minutes: 2)))) ids.add('$nid');
+          continue;
+        }
+        await _plugin.zonedSchedule(
+          id: nid,
+          scheduledDate: tz.TZDateTime.from(at.toUtc(), tz.UTC),
+          notificationDetails: p.outgoing ? _planned : _beep,
+          androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+          title: p.outgoing ? 'Time to call ${p.name}' : '${p.name} will call you in 5 minutes',
+          body: p.outgoing ? 'Answer, and Commit Call connects you.' : 'Keep Commit Call open so it can ring.',
+          payload: p.outgoing ? 'remind:p:${p.id}:${p.at.millisecondsSinceEpoch}:call:${p.name}' : 'plan:${p.id}',
+        );
+        ids.add('$nid');
+      }
+      for (final old in before.difference(ids)) {
+        await _plugin.cancel(id: int.parse(old));
+      }
+      await prefs.setStringList(_plannedKey, ids.toList());
+      await prefs.setString(_plannedSig, sig);
+    } catch (e) {
+      debugPrint('planned call sync failed: $e');
+    }
+  }
+
+  /// News about a planned call from the other side.
+  Future<void> showPlanned(PlannedCall p) async {
+    if (!supported) return;
+    final when = _when(p.at);
+    final (String title, String body) = p.outgoing
+        ? switch (p.response) {
+            'accepted' => ('${p.name} is expecting your call', when),
+            'suggested' => ('${p.name} suggests another time', '${_when(p.suggestedAt ?? p.at)}. Tap to answer.'),
+            _ => ('${p.name} can’t take your call', 'Planned for $when. Tap to pick another time.'),
+          }
+        : !p.active
+            ? ('${p.name} cancelled the planned call', 'It was for $when.')
+            : p.response == 'accepted'
+                ? ('${p.name} will call you at $when', 'The time you agreed.')
+                : ('${p.name} will call you', '$when. Tap to accept or suggest another time.');
+    try {
+      await _init();
+      await _plugin.show(
+        id: _hash('plan-news:${p.id}'),
+        title: title,
+        body: body,
+        notificationDetails: _reviews,
+        payload: 'plan:${p.id}',
+      );
+    } catch (_) {}
+  }
+
+  static String _when(DateTime d) {
+    final now = DateTime.now();
+    final today = d.year == now.year && d.month == now.month && d.day == now.day;
+    return today ? clock(d) : '${shortDate(d)}, ${clock(d)}';
+  }
+
   NotificationDetails _details(_Style s) => switch (s) { _Style.quiet => _quiet, _Style.beep => _beep, _Style.call => _call };
 
   /// When to remind, by priority, for a commitment deadline.
@@ -250,6 +355,7 @@ class ReminderService {
       final scheduled = <String>[];
       for (final c in items) {
         if (c.byClient || !c.isLive || c.dueAt == null) continue;
+        if (c.action?.scheduled != null) continue; // an approved call rings by itself
         scheduled.addAll(await _schedule(
           key: 'c${mode.name}',
           kind: 'c',
@@ -305,9 +411,9 @@ class ReminderService {
       await _plugin.zonedSchedule(
         id: _hash('snooze:$payload:${DateTime.now().millisecondsSinceEpoch}'),
         scheduledDate: tz.TZDateTime.now(tz.UTC).add(const Duration(minutes: 10)),
-        notificationDetails: _details(style),
+        notificationDetails: parts[1] == 'p' ? _planned : _details(style),
         androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-        title: style == _Style.call ? 'Reminder · $what' : 'Reminder',
+        title: parts[1] == 'p' ? 'Time to call $what' : style == _Style.call ? 'Reminder · $what' : 'Reminder',
         body: style == _Style.call ? 'Commit Call reminder' : what,
         payload: payload,
       );
@@ -358,6 +464,8 @@ class ReminderService {
         await prefs.remove('reminder_ids_${m.name}');
       }
       await prefs.remove('reminder_ids_agenda');
+      await prefs.remove(_plannedKey);
+      await prefs.remove(_plannedSig);
     } catch (_) {}
   }
 

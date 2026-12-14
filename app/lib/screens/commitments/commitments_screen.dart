@@ -8,6 +8,7 @@ import '../../widgets/tiles.dart';
 import '../agenda/agenda_screen.dart';
 import 'commit_notice.dart';
 import 'commitment_detail_screen.dart';
+import 'planned_call.dart';
 
 /// "Commitments": everything you (or, for a manager drilling in, a team member) committed to.
 class CommitmentsScreen extends StatefulWidget {
@@ -182,6 +183,7 @@ class _CommitmentsScreenState extends State<CommitmentsScreen> {
             if (!forMember)
               // What Commit Call keeps track of (quiet, under the source chips).
               const Padding(padding: EdgeInsets.only(bottom: 16), child: CommitNotice()),
+            if (!forMember) const PlannedCallsCard(),
             ...[
               Card(
                 child: Padding(

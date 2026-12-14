@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/format.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
+import '../screens/commitments/planned_call.dart';
 import 'common.dart';
 
 class CommitmentTile extends StatelessWidget {
@@ -82,6 +83,7 @@ class CommitmentTile extends StatelessWidget {
                         if (c.priority == 'high' && !done)
                           const Pill('High', color: AppColors.danger, icon: Icons.priority_high_rounded, dense: true),
                       ]),
+                      if (c.action != null) CallActionChip(c: c),
                     ]),
                   ),
                   if (trailing != null) trailing!,

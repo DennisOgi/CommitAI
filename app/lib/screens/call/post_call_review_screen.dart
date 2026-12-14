@@ -7,6 +7,7 @@ import '../../core/theme.dart';
 import '../../models/models.dart';
 import '../../state/app_state.dart';
 import '../../widgets/common.dart';
+import '../commitments/planned_call.dart';
 import 'review_actions.dart';
 
 /// Right after a work call: Commit Call shows what it heard you promise.
@@ -26,6 +27,9 @@ class _Draft {
   bool keep;
   String title;
   DateTime? due;
+
+  /// Approved here: Commit Call makes this call (planned once the review is saved).
+  CallPlan? plan;
   bool get edited => title != c.title || due != c.dueAt;
 }
 
@@ -100,6 +104,15 @@ class _PostCallReviewScreenState extends State<PostCallReviewScreen> {
     };
     try {
       await app.backend!.submitReview(widget.callId, accept: accept, reject: reject, edits: edits, add: _added);
+      String? planProblem;
+      for (final d in _drafts) {
+        if (!d.keep || d.plan == null) continue;
+        try {
+          await app.planCall(d.c.id, d.plan!.at, video: d.plan!.video);
+        } catch (e) {
+          planProblem = 'Saved, but the call wasn’t planned: $e';
+        }
+      }
       if (!mounted) return;
       final n = accept.length + _added.length;
       // Show the confirmation on this screen for a moment before closing, so a second tap
@@ -115,11 +128,11 @@ class _PostCallReviewScreenState extends State<PostCallReviewScreen> {
       if (!mounted) return;
       nav.pop();
       messenger.showSnackBar(SnackBar(
-        content: Text(n == 0
+        content: Text(planProblem ?? (n == 0
             ? 'Review saved.'
             : _work
                 ? 'Approved · $n commitment${n == 1 ? '' : 's'} sent to your manager'
-                : 'Approved · $n commitment${n == 1 ? '' : 's'} saved with reminders'),
+                : 'Approved · $n commitment${n == 1 ? '' : 's'} saved with reminders')),
       ));
     } catch (e) {
       if (mounted) {
@@ -159,6 +172,17 @@ class _PostCallReviewScreenState extends State<PostCallReviewScreen> {
     if (date == null || !mounted) return;
     final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(d.due ?? DateTime(now.year, now.month, now.day, 17)));
     setState(() => d.due = DateTime(date.year, date.month, date.day, time?.hour ?? 17, time?.minute ?? 0));
+  }
+
+  Future<void> _planCall(_Draft d) async {
+    final plan = await showCallApproval(context, action: d.c.action!, at: d.plan?.at ?? (d.due != d.c.dueAt ? d.due : null), video: d.plan?.video);
+    if (plan != null && mounted) {
+      setState(() {
+        d.plan = plan;
+        d.due = plan.at;
+        d.keep = true;
+      });
+    }
   }
 
   Future<void> _addMissed() async {
@@ -283,7 +307,15 @@ class _PostCallReviewScreenState extends State<PostCallReviewScreen> {
                   : 'No commitments detected on this call.',
               style: const TextStyle(color: AppColors.textDim)),
         ),
-      for (final x in mine) _DraftCard(draft: x, accent: p.accent, onToggle: () => setState(() => x.keep = !x.keep), onEdit: () => _edit(x), onDue: () => _pickDue(x)),
+      for (final x in mine)
+        _DraftCard(
+          draft: x,
+          accent: p.accent,
+          onToggle: () => setState(() => x.keep = !x.keep),
+          onEdit: () => _edit(x),
+          onDue: () => _pickDue(x),
+          onPlan: x.c.action == null ? null : () => _planCall(x),
+        ),
       for (final a in _added)
         Padding(
           padding: const EdgeInsets.only(bottom: 10),
@@ -322,12 +354,15 @@ class _PostCallReviewScreenState extends State<PostCallReviewScreen> {
 }
 
 class _DraftCard extends StatelessWidget {
-  const _DraftCard({required this.draft, required this.accent, required this.onToggle, required this.onEdit, required this.onDue});
+  const _DraftCard({required this.draft, required this.accent, required this.onToggle, required this.onEdit, required this.onDue, this.onPlan});
   final _Draft draft;
   final Color accent;
   final VoidCallback onToggle;
   final VoidCallback onEdit;
   final VoidCallback onDue;
+
+  /// A promise to call someone: let Commit Call make the call.
+  final VoidCallback? onPlan;
 
   @override
   Widget build(BuildContext context) {
@@ -371,6 +406,13 @@ class _DraftCard extends StatelessWidget {
                     onPressed: onDue,
                   ),
                   ActionChip(avatar: const Icon(Icons.edit_rounded, size: 16), label: const Text('Edit'), onPressed: onEdit),
+                  if (onPlan != null)
+                    ActionChip(
+                      avatar: Icon(draft.plan == null ? Icons.call_rounded : Icons.check_circle_rounded, size: 16, color: AppColors.success),
+                      side: BorderSide(color: AppColors.success.withValues(alpha: .5)),
+                      label: Text(draft.plan == null ? 'Make this call for me' : 'I’ll ring you ${callTimeLabel(draft.plan!.at).toLowerCase()}'),
+                      onPressed: onPlan,
+                    ),
                   if (low) const Pill('Low confidence · check this', color: AppColors.warning, icon: Icons.help_outline_rounded),
                   if (c.priority == 'high') const Pill('High', color: Color(0xFFFB7185)),
                 ]),

@@ -57,6 +57,7 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
     "calls": {"status": "ringing", "processing": "not_applicable", "consent_announced": False},
     "commitments": {"status": "pending_review", "owner": "employee", "category": "other",
                     "priority": "medium", "confidence": 0.8, "confirmed_by_employee": False},
+    "scheduled_calls": {"status": "scheduled", "response": "pending", "video": False},
 }
 _IDENTITY = {"transcript_segments", "commitment_events"}
 
@@ -117,7 +118,7 @@ class MemoryStore(Store):
 
 class SupabaseStore(Store):
     PAGE = 1000
-    _KEY = {"presence": "user_id", "chat_scans": "user_id"}   # tables whose primary key isn't "id"
+    _KEY = {"presence": "user_id", "chat_scans": "user_id", "chat_blocks": "blocker"}   # tables whose primary key isn't "id"
 
     def __init__(self, url: str, service_key: str) -> None:
         self._http = httpx.AsyncClient(

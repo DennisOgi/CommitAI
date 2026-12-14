@@ -347,8 +347,12 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     unawaited(syncContacts()); // daily refresh: new contacts, and people who joined since
     _reviewTimer?.cancel();
-    _reviewTimer = Timer.periodic(const Duration(minutes: 1), (_) => checkNewReviews());
+    _reviewTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      checkNewReviews();
+      syncPlannedCalls();
+    });
     unawaited(Future<void>.delayed(const Duration(seconds: 5), checkNewReviews));
+    unawaited(Future<void>.delayed(const Duration(seconds: 2), syncPlannedCalls));
   }
 
   /// False while the server can't be reached: the app keeps working from saved data.
@@ -420,6 +424,58 @@ class AppState extends ChangeNotifier {
 
   Timer? _ringWatch;
   Timer? _reviewTimer;
+
+  /// Calls planned with me, both ways ("I'll call you tomorrow at 2", approved).
+  final plannedCalls = ValueNotifier<List<PlannedCall>>(const []);
+
+  Future<PlannedCall> planCall(String commitmentId, DateTime at, {bool video = false}) async {
+    final p = await backend!.planCall(commitmentId, at, video: video);
+    refresh(); // also sets the alarm
+    unawaited(syncReminders()); // its own "due soon" reminders give way to the call
+    return p;
+  }
+
+  Future<PlannedCall> changePlannedCall(String id, Map<String, dynamic> change) async {
+    if (change['response'] == 'accepted') _answeredHere.add(id);
+    final p = await backend!.changePlannedCall(id, change);
+    refresh();
+    unawaited(syncReminders());
+    return p;
+  }
+
+  /// Bring planned calls up to date: the alarms on this phone, the list on screen, and a
+  /// notification for anything new from the other side (asked once per change).
+  Future<void> syncPlannedCalls() async {
+    final b = backend, uid = session?.profile.id;
+    if (b == null || uid == null || b is DemoBackend) return;
+    try {
+      final all = await b.plannedCalls();
+      if (backend != b) return;
+      plannedCalls.value = all;
+      await ReminderService.instance.syncPlanned(all);
+      final key = 'announced_plans:$uid';
+      final seen = _prefs?.getStringList(key) ?? const <String>[];
+      final fresh = <String>[];
+      for (final p in all) {
+        final tag = '${p.id}:${p.status}:${p.response}:${(p.suggestedAt ?? p.at).millisecondsSinceEpoch}';
+        if (seen.contains(tag)) continue;
+        // Mine: only what they answered. Theirs: a new call, a new time or a cancellation.
+        final tell = p.outgoing ? p.response != 'pending' : !p.active || p.response == 'pending' || p.response == 'accepted';
+        fresh.add(tag);
+        // Accepting it here isn't news, only a time that moved afterwards is.
+        final mineAlready = !p.outgoing && p.active && p.response == 'accepted' && _answeredHere.remove(p.id);
+        if (tell && !mineAlready && (!p.active || p.at.isAfter(DateTime.now()))) await ReminderService.instance.showPlanned(p);
+      }
+      if (fresh.isNotEmpty) {
+        final keep = [...seen, ...fresh];
+        await _prefs?.setStringList(key, keep.length > 300 ? keep.sublist(keep.length - 300) : keep);
+      }
+    } catch (_) {
+      // Offline: the alarms already set still ring.
+    }
+  }
+
+  final _answeredHere = <String>{};
 
   /// Tell the user when commitments from a call, meeting or chat are waiting for them
   /// (without push this is how they find out). Each one is announced once.
@@ -556,6 +612,7 @@ class AppState extends ChangeNotifier {
 
   void refresh() {
     dataVersion++;
+    unawaited(syncPlannedCalls());
     notifyListeners();
     unawaited(syncReminders());
   }

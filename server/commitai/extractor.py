@@ -78,8 +78,85 @@ _WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
 _EOD = time(17, 0)
 
 
+_HOUR_WORDS = {w: i for i, w in enumerate(
+    ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"], 1)}
+_HOUR = r"(?P<h>\d{1,2}|" + "|".join(_HOUR_WORDS) + r")"
+_AMPM = r"(?P<ap>[ap]\.?\s?m\b\.?)"
+_TIME_PATTERNS = [re.compile(x, re.I) for x in (
+    r"\b(?P<mid>midnight)\b",
+    r"\b(?P<noon>noon|midday)\b",
+    r"(?<![\d:.])(?P<h>\d{1,2})[:.](?P<m>[0-5]\d)(?![\d%])\s*(?:" + _AMPM + ")?",
+    r"(?<![\d:.])\b" + _HOUR + r"\s*" + _AMPM,
+    r"\b" + _HOUR + r"\s*o['’]?\s?clock\b",
+    # A bare hour ("by 2 tomorrow", "at nine") only where nothing else could be meant.
+    r"\b(?:at|by|around|about|before)\s+" + _HOUR +
+    r"(?=\s*(?:$|[.,;!?]|today\b|tomorrow\b|tonight\b|in the (?:morning|afternoon|evening)\b|this (?:morning|afternoon|evening)\b|"
+    r"at night\b|sharp\b|on (?:mon|tues|wednes|thurs|fri|satur|sun)day\b|(?:mon|tues|wednes|thurs|fri|satur|sun)day\b))",
+)]
+
+
+def spoken_time(phrase: str) -> tuple[time, bool] | None:
+    """A clock time said out loud: "2pm", "14:30", "three o'clock", "noon", "by 2 tomorrow".
+    Returns (time, midnight?) or None. Without am/pm the part of day decides, else the usual
+    waking hours (1-6 means afternoon)."""
+    for pat in _TIME_PATTERNS:
+        m = pat.search(phrase)
+        if not m:
+            continue
+        g = m.groupdict()
+        if g.get("mid"):
+            return time(0, 0), True
+        if g.get("noon"):
+            return time(12, 0), False
+        raw = g["h"].lower()
+        h = _HOUR_WORDS.get(raw) or int(raw)
+        minute = int(g.get("m") or 0)
+        ap = (g.get("ap") or "").lower()[:1]
+        if h > 23 or (ap and not 1 <= h <= 12):
+            continue
+        if ap:
+            h = h % 12 + (12 if ap == "p" else 0)
+        elif 1 <= h <= 12:
+            low = phrase.lower()
+            if re.search(r"\b(afternoon|evening|tonight|night)\b", low):
+                h = h % 12 + 12 if h != 12 else 12
+            elif "morning" in low:
+                h = h % 12
+            elif h <= 6:
+                h += 12
+        return time(h, minute), False
+    return None
+
+
+# Dates we don't work out ourselves ("the 20th", "in January"): the AI's date stands.
+_OTHER_DATE = re.compile(
+    r"\b(\d{1,2}(?:st|nd|rd|th)|(?:jan|febr)uary|march|april|june|july|august|(?:septem|octo|novem|decem)ber|"
+    r"weekend|fortnight|weeks?|months?|days?)\b|\d{1,2}/\d{1,2}", re.I)
+
+
 def resolve_due(phrase: str, call_time: datetime) -> datetime | None:
-    """Resolve the common spoken deadlines relative to the call time."""
+    """Resolve the common spoken deadlines relative to the call time, including a clock time
+    ("tomorrow at 2pm", "by 9 tonight", "at noon")."""
+    day = _resolve_day(phrase, call_time)
+    if re.search(r"\bin (\d+|an?|one|two|three) (minute|hour)s?\b", phrase.lower()):
+        return day                                   # already exact
+    spoken = spoken_time(phrase)
+    if spoken is None:
+        return day
+    t, midnight = spoken
+    if day is None:
+        if _OTHER_DATE.search(phrase):
+            return None
+        due = datetime.combine(call_time.date(), t, call_time.tzinfo)
+        if midnight or due <= call_time:
+            due += timedelta(days=1)                 # "at 9am" said at 10am: tomorrow
+        return due
+    due = datetime.combine(day.date(), t, call_time.tzinfo)
+    return due + timedelta(days=1) if midnight else due
+
+
+def _resolve_day(phrase: str, call_time: datetime) -> datetime | None:
+    """The day a spoken deadline means, at a default hour."""
     p = phrase.lower()
     base = call_time
     if m := re.search(r"in (\d+|an?|one|two|three) (minute|hour|day|week)s?", p):
@@ -93,6 +170,8 @@ def resolve_due(phrase: str, call_time: datetime) -> datetime | None:
         return base + timedelta(hours=2)
     if re.search(r"\b(today|this afternoon|end of (the )?day|eod|close of business|cob|tonight)\b", p):
         return datetime.combine(base.date(), time(21, 0) if "tonight" in p else _EOD, base.tzinfo)
+    if re.search(r"\bday after tomorrow\b", p):
+        return datetime.combine(base.date() + timedelta(days=2), time(10, 0) if "morning" in p else _EOD, base.tzinfo)
     if re.search(r"\btomorrow\b", p):
         hour = time(10, 0) if "morning" in p else _EOD
         return datetime.combine(base.date() + timedelta(days=1), hour, base.tzinfo)
@@ -178,7 +257,9 @@ class HeuristicExtractor:
             if len(sentence.split()) < 4:
                 continue
             deadline = _DEADLINE.search(sentence)
-            due = resolve_due(deadline.group(0), call_time) if deadline else None
+            clock = next((m.group(0).strip() for m in (p.search(sentence) for p in _TIME_PATTERNS) if m), None)
+            spoken_due = " ".join(x for x in (deadline.group(0) if deadline else None, clock) if x) or None
+            due = resolve_due(spoken_due, call_time) if spoken_due else None
             hedged = bool(_HEDGE.search(sentence))
             cat = _category(sentence)
             confidence = 0.55 + (0.2 if deadline else 0) + (0.1 if cat != "other" else 0) - (0.25 if hedged else 0)
@@ -341,6 +422,15 @@ def ground(result: Extraction, segments: list[Segment], call_time: datetime, tz:
         # "tomorrow morning", "next Tuesday") is one we can resolve, that wins. Small/fast models
         # get the phrase right far more reliably than the date it means.
         if c.due_text and (resolved := resolve_due(c.due_text, call_time)):
+            said = spoken_time(c.quote or "")
+            if said and not said[1] and not spoken_time(c.due_text) and c.due_at:
+                try:
+                    theirs = datetime.fromisoformat(c.due_at.replace("Z", "+00:00"))
+                    theirs = theirs.astimezone(tz) if theirs.tzinfo else theirs
+                    if (theirs.hour, theirs.minute) == (said[0].hour, said[0].minute):
+                        resolved = datetime.combine(resolved.date(), said[0], resolved.tzinfo)
+                except ValueError:
+                    pass
             c.due_at = resolved.isoformat()
 
         if c.due_at:

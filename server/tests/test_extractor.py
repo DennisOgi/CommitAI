@@ -48,3 +48,30 @@ def test_next_weekday_means_following_calendar_week():
     monday = datetime(2026, 11, 9, 9, 0, tzinfo=LAGOS)
     assert resolve_due("next Friday", monday).date().isoformat() == "2026-11-20"
     assert resolve_due("Friday", monday).date().isoformat() == "2026-11-13"
+
+
+def test_clock_times_are_kept():
+    """"Tomorrow at 2pm" used to become tomorrow 5pm."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    mon = datetime(2026, 12, 14, 10, 0, tzinfo=ZoneInfo("Africa/Lagos"))
+    for phrase, want in {
+        "tomorrow at 2pm": "2026-12-15T14:00", "tomorrow at 2:30 p.m.": "2026-12-15T14:30", "by 2 tomorrow": "2026-12-15T14:00",
+        "tomorrow at noon": "2026-12-15T12:00", "on Friday at 3 o'clock": "2026-12-18T15:00", "at 14:30": "2026-12-14T14:30",
+        "this evening by 9pm": "2026-12-14T21:00", "tonight at nine": "2026-12-14T21:00", "by twelve midnight": "2026-12-15T00:00",
+        "tomorrow morning at 9": "2026-12-15T09:00", "at 9am": "2026-12-15T09:00", "in 20 minutes": "2026-12-14T10:20",
+        "day after tomorrow": "2026-12-16T17:00", "tomorrow": "2026-12-15T17:00", "2 in the afternoon tomorrow": "2026-12-15T17:00",
+    }.items():
+        assert resolve_due(phrase, mon).isoformat()[:16] == want, phrase
+    for phrase in ("on the 20th at 2pm", "in January at 3pm"):     # not ours to work out: the AI's date stands
+        assert resolve_due(phrase, mon) is None, phrase
+    for phrase in ("tomorrow by 5 percent", "send 2 copies tomorrow", "by 10 units tomorrow"):   # not times
+        assert resolve_due(phrase, mon).isoformat()[:16] == "2026-12-15T17:00", phrase
+
+
+def test_detected_call_promise_has_its_time():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    mon = datetime(2026, 12, 14, 10, 0, tzinfo=ZoneInfo("Africa/Lagos"))
+    [c] = HeuristicExtractor("Africa/Lagos").detect("I will call you tomorrow at 2pm", "employee", 0, mon)
+    assert c.due_at.startswith("2026-12-15T14:00")

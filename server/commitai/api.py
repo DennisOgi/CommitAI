@@ -26,7 +26,7 @@ from fastapi.responses import JSONResponse
 from phonenumbers import PhoneNumberType
 from pydantic import BaseModel, Field
 
-from . import bot_runner
+from . import actions, bot_runner
 from .auth import CurrentUser, InternalOnly, check_pin, hash_pin, mint_corp_session, read_corp_session
 from .config import settings
 from .daily import daily
@@ -924,6 +924,7 @@ class OutboundCall(BaseModel):
     contact_id: str | None = Field(default=None, max_length=64)
     display_name: str | None = Field(default=None, max_length=120)
     video: bool = False          # app calls only: camera on both sides
+    scheduled_call_id: str | None = Field(default=None, max_length=64)   # the approved call this makes
 
 
 async def contact_visible(user_id: str, contact_id: str) -> dict:
@@ -977,6 +978,8 @@ async def start_call(body: OutboundCall, user_id: str = CurrentUser):
             raise HTTPException(404, "That person no longer has a Commit Call account.")
         phone, channel, counterpart = None, "app", await name_of(callee)
 
+    planned = await _planned_call(body.scheduled_call_id, user_id, callee) if body.channel == "app" else None
+
     # App calls: the callee may record even if the caller doesn't, so allow recording in the room
     # (the bot only starts a recording when someone on the call records).
     room = await daily.create_room(dialout=body.channel == "pstn", record=record or body.channel == "app",
@@ -994,6 +997,9 @@ async def start_call(body: OutboundCall, user_id: str = CurrentUser):
         "video": body.video and body.channel == "app",
     }))[0]
 
+    if planned:
+        await db.update("scheduled_calls", {"call_id": caller_call["id"], "updated_at": now_iso()}, id=planned["id"])
+
     employees = [{"user_id": user_id, "call_id": caller_call["id"]}] if record else []
     # Audio is kept only for work calls (the company's record). Personal calls are transcribed
     # live for their commitments and never stored as audio; their transcript is deleted after.
@@ -1006,7 +1012,8 @@ async def start_call(body: OutboundCall, user_id: str = CurrentUser):
 
     if body.channel == "app":
         callee_id = caller_call["counterpart_user_id"]
-        decision, callee_call = await _ring_app_user(callee_id, caller_call, caller_name, user_id, member, room.url)
+        decision, callee_call = await _ring_app_user(callee_id, caller_call, caller_name, user_id, member, room.url,
+                                                     expected=bool(planned and planned["response"] == "accepted"))
         result["decision"] = decision.value
         if decision is not Decision.ring:
             await db.update("calls", {"status": decision.value, "ended_at": now_iso(),
@@ -1044,7 +1051,7 @@ async def start_call(body: OutboundCall, user_id: str = CurrentUser):
 
 
 async def _ring_app_user(callee_id, caller_call, caller_name, caller_id, caller_member, room_url,
-                         group=False, track=True, label=None):
+                         group=False, track=True, label=None, expected=False):
     """Ring one person on Commit Call. For a meeting (``group``) the leg is created as a meeting
     leg straight away, so the push and the incoming screen already say "meeting" and video."""
     callee_presence = await presence_of(callee_id)
@@ -1088,6 +1095,9 @@ async def _ring_app_user(callee_id, caller_call, caller_name, caller_id, caller_
         work = callee_mode is Mode.corporate or caller_call["mode"] == "corporate"
         routing = RoutingResult(Decision.ring, record=work, reason="colleague")
         record_member = colleague_member
+    if expected and routing.decision is not Decision.ring:
+        # They accepted this very call: it rings, whatever mode they're in (and stays private to them).
+        routing = RoutingResult(Decision.ring, record=False, reason="agreed in advance")
     corp_record = routing.record and record_member is not None
     personal_record = (not corp_record and routing.decision is Decision.ring
                        and await records_personal(callee_id))
@@ -1223,6 +1233,8 @@ async def accept_call(call_id: str, user_id: str = CurrentUser):
                 await db.update("calls", {"status": "active", "answered_at": c.get("answered_at") or now}, id=c["id"])
         elif c["status"] == "ringing" or mine:
             await db.update("calls", {"status": "active", "answered_at": now}, id=c["id"])
+            if c["direction"] == "outbound":
+                await _planned_call_kept(c["id"])
     org = await db.get("organizations", id=call["org_id"]) if call["mode"] == "corporate" and call.get("org_id") else None
     recorded = is_recorded(call)
     return {"room_url": call.get("daily_room_url") or f"https://demo.daily.co/{call['daily_room']}",
@@ -1330,6 +1342,8 @@ async def call_detail(call_id: str, user_id: str = CurrentUser):
     if is_recorded(call):
         detail["transcript"] = await db.select("transcript_segments", call_id=call_id, order="offset_ms")
         detail["commitments"] = await db.select("commitments", call_id=call_id, order="created_at")
+        if call["user_id"] == user_id:
+            await _add_actions(detail["commitments"], user_id)
     return detail
 
 
@@ -2001,7 +2015,7 @@ async def list_commitments(user_id: str = CurrentUser, scope: Literal["mine", "t
         far = utcnow() + timedelta(days=3650)
         rank = {"pending_review": 0, "missed": 1, "open": 2, "in_progress": 2, "disputed": 3, "fulfilled": 5, "cancelled": 6}
         rows.sort(key=lambda r: (rank.get(r["status"], 4), parse_dt(r.get("due_at")) or far))
-        return rows
+        return await _add_actions(rows, user_id)
     if scope == "mine":
         ids = {m["id"]}
     else:
@@ -2021,7 +2035,7 @@ async def list_commitments(user_id: str = CurrentUser, scope: Literal["mine", "t
     now = utcnow()
     rank = {"pending_review": 0, "missed": 1, "open": 2, "in_progress": 2, "disputed": 3, "fulfilled": 5, "cancelled": 6}
     rows.sort(key=lambda r: (rank.get(r["status"], 4), parse_dt(r.get("due_at")) or now + timedelta(days=3650)))
-    return rows
+    return await _add_actions(rows, user_id) if scope == "mine" else rows
 
 
 class CommitmentPatch(BaseModel):
@@ -2057,7 +2071,297 @@ async def update_commitment(cid: str, body: CommitmentPatch, user_id: str = Curr
         await _event(cid, user_id, "priority_changed", {"from": row.get("priority"), "to": body.priority})
     if patch:
         row = (await db.update("commitments", patch, id=cid))[0]
+    if body.status in ("fulfilled", "cancelled"):      # kept some other way, or dropped: no call to make
+        for s in await db.select("scheduled_calls", commitment_id=cid, status="scheduled"):
+            await _cancel_planned(s, user_id)
+    if row.get("user_id") == user_id:
+        await _add_actions([row], user_id)
     return row
+
+
+# ====================================== calls made for a commitment ========
+# "I'll call you tomorrow at 2" → the app offers to make that call. Once approved, the caller's own
+# phone rings at 2 (an alarm on the phone, so it works with the app closed); answering it starts an
+# ordinary call to the other person, who was told beforehand and could accept or suggest a time.
+_LATE_GRACE = timedelta(minutes=15)      # connected at 14:03 for "at 14:00" is on time
+
+
+async def _call_people(rows: list[dict], user_id: str) -> dict[str, dict]:
+    """Commitment id → who to call ({name, user_id} or {name, phone}), for the promises to call that
+    are clear enough. One query per table, however many commitments there are."""
+    said = {r["id"]: who for r in rows if (who := actions.call_target(r.get("title") or "")) is not None}
+    rows = [r for r in rows if r["id"] in said]
+    if not rows:
+        return {}
+
+    async def by_id(table: str, key: str) -> dict[str, dict]:
+        ids = list({r[key] for r in rows if r.get(key)})
+        return {x["id"]: x for x in (await db.select(table, in_={"id": ids}) if ids else [])}
+
+    calls = await by_id("calls", "call_id")
+    convs = await by_id("conversations", "conversation_id")
+    contacts = await by_id("contacts", "contact_id")
+    rooms = list({c["daily_room"] for c in calls.values() if c.get("group_call") and c.get("daily_room")})
+    legs = await db.select("calls", in_={"daily_room": rooms}) if rooms else []
+    others: dict[str, list[str]] = {}
+    for r in rows:
+        call, conv = calls.get(r.get("call_id")), convs.get(r.get("conversation_id"))
+        if call and call.get("group_call"):
+            ids = {leg["user_id"] for leg in legs if leg["daily_room"] == call["daily_room"]}
+        elif call:
+            ids = {call.get("counterpart_user_id")}
+        elif conv:
+            ids = {conv["user_a"], conv["user_b"]}
+        else:
+            ids = set()
+        others[r["id"]] = sorted(i for i in ids if i and i != user_id)
+    uids = list({i for ids in others.values() for i in ids})
+    names = {p["id"]: p.get("full_name") or "Commit Call user"
+             for p in (await db.select("profiles", in_={"id": uids}) if uids else [])}
+
+    def reachable(c: dict, name: str) -> bool:
+        return (actions.same_person(name, c.get("name") or "") and c.get("app_user_id") != user_id
+                and bool(c.get("app_user_id") or c.get("phone_e164")))
+
+    out: dict[str, dict] = {}
+    for r in rows:
+        who, people = said[r["id"]], [i for i in others[r["id"]] if i in names]
+        # The other person may be known to the user (and so to the AI) under another name.
+        known_as = r.get("client_name") or ""
+        if len(people) == 1 and (not who or actions.same_person(who, names[people[0]])
+                                 or actions.same_person(who, known_as)):
+            out[r["id"]] = {"name": names[people[0]], "user_id": people[0]}
+            continue
+        hits = [i for i in people if who and actions.same_person(who, names[i])]
+        if hits:
+            if len(hits) == 1:      # two Stellas in one meeting: we can't tell, so no offer
+                out[r["id"]] = {"name": names[hits[0]], "user_id": hits[0]}
+            continue
+        call, contact = calls.get(r.get("call_id")), contacts.get(r.get("contact_id"))
+        if call and not people and not call.get("group_call") and (
+                not who or actions.same_person(who, call.get("counterpart_name") or "")):
+            phone = call.get("counterpart_number") or (contact or {}).get("phone_e164")
+            if phone:      # an ordinary phone call: their number, dialled from the user's own line
+                out[r["id"]] = {"name": call.get("counterpart_name") or phone, "phone": phone}
+            continue
+        # Somebody else by name, or a commitment typed in by hand: only if exactly one contact fits.
+        name = who or (known_as if r.get("source") == "manual" else "")
+        if not name:
+            continue
+        found = await db.select("contacts", owner_id=user_id, org_id=None, contains={"name": name}, limit=20)
+        if r.get("org_id"):
+            found += await db.select("contacts", org_id=r["org_id"], contains={"name": name}, limit=20)
+        unique = {c.get("app_user_id") or c["phone_e164"]: c for c in found if reachable(c, name)}
+        if len(unique) == 1:
+            c = next(iter(unique.values()))
+            out[r["id"]] = {"name": c["name"], **({"user_id": c["app_user_id"]} if c.get("app_user_id")
+                                                  else {"phone": c["phone_e164"]})}
+    return out
+
+
+async def _add_actions(rows: list[dict], user_id: str) -> list[dict]:
+    """Attach ``action`` to the user's own promises to call: who, when, and the call if approved."""
+    mine = [r for r in rows if r.get("owner") != "client" and r.get("user_id") == user_id
+            and r["status"] in ("pending_review", "open", "in_progress", "missed")]
+    people = await _call_people(mine, user_id)
+    if not people:
+        return rows
+    live = {s["commitment_id"]: s for s in
+            await db.select("scheduled_calls", status="scheduled", in_={"commitment_id": list(people)})}
+    for r in mine:
+        who = people.get(r["id"])
+        if not who:
+            continue
+        due, sched = parse_dt(r.get("due_at")), live.get(r["id"])
+        r["action"] = {
+            "type": "call", "name": who["name"], "user_id": who.get("user_id"), "phone": who.get("phone"),
+            "video": bool(who.get("user_id")) and actions.is_video(r["title"]),
+            # Only a time that was really said, and is still ahead. Otherwise the app asks for one.
+            "at": r["due_at"] if due and due > utcnow() and actions.exact_time(r, ZoneInfo("Africa/Lagos")) else None,
+            "scheduled": await _planned_view(sched, user_id) if sched else None,
+        }
+    return rows
+
+
+async def _planned_view(s: dict, user_id: str) -> dict:
+    """A planned call as one side sees it. The person being called sees who and when, never the
+    commitment (it's the caller's own, and may be their company's)."""
+    out = s["from_user"] == user_id
+    return {"id": s["id"], "outgoing": out, "commitment_id": s["commitment_id"] if out else None,
+            "name": s["to_name"] if out else await name_of(s["from_user"]),
+            "user_id": s.get("to_user") if out else s["from_user"], "phone": s.get("phone") if out else None,
+            "at": s["at"], "video": bool(s.get("video")), "status": s["status"], "response": s["response"],
+            "suggested_at": s.get("suggested_at"), "updated_at": s.get("updated_at") or s.get("created_at")}
+
+
+async def _tell(s: dict, to: str | None, title: str) -> None:
+    """Push to the other side (phones without push see it at the app's next check)."""
+    if to:
+        await pusher.send(await device_tokens(to), data={"type": "scheduled_call", "id": s["id"]}, title=title,
+                          body="Open Commit Call to see the time.", tag=f"planned-{s['id']}")
+
+
+async def _planned_call(sid: str | None, user_id: str, callee: str | None) -> dict | None:
+    if not sid:
+        return None
+    s = await db.get("scheduled_calls", id=sid)
+    if not s or s["from_user"] != user_id or s["status"] != "scheduled" or s.get("to_user") != callee:
+        return None       # cancelled or changed meanwhile: it's then simply an ordinary call
+    return s
+
+
+async def _planned_call_kept(call_id: str) -> None:
+    """The planned call was answered: the promise is kept."""
+    for s in await db.select("scheduled_calls", call_id=call_id, status="scheduled"):
+        await db.update("scheduled_calls", {"status": "done", "updated_at": now_iso()}, id=s["id"])
+        c = await db.get("commitments", id=s["commitment_id"])
+        if not c or c["status"] in ("fulfilled", "cancelled"):
+            continue
+        now, due = utcnow(), parse_dt(c.get("due_at"))
+        done = due if due and due < now <= due + _LATE_GRACE else now
+        await db.update("commitments", {"status": "fulfilled", "completed_at": done.isoformat()}, id=c["id"])
+        await _event(c["id"], s["from_user"], "status_changed",
+                     {"from": c["status"], "to": "fulfilled", "reason": "call made"})
+
+
+async def _cancel_planned(s: dict, user_id: str) -> None:
+    await db.update("scheduled_calls", {"status": "cancelled", "updated_at": now_iso()}, id=s["id"])
+    if s["response"] != "declined":
+        await _tell(s, s.get("to_user"), f"{await name_of(s['from_user'])} cancelled the planned call")
+
+
+def _call_time(value: str) -> str:
+    at = valid_iso(value)
+    when = parse_dt(at)
+    if when < utcnow() - timedelta(minutes=1):
+        raise HTTPException(422, "That time has already passed. Pick a later one.")
+    if when > utcnow() + timedelta(days=366):
+        raise HTTPException(422, "Pick a time within the next year.")
+    return at
+
+
+async def _move_commitment(cid: str, user_id: str, at: str) -> None:
+    """The promise's deadline follows the call's time (and a missed one is live again)."""
+    c = await db.get("commitments", id=cid)
+    if not c:
+        return
+    patch: dict = {}
+    if parse_dt(c.get("due_at")) != parse_dt(at):
+        patch["due_at"] = at
+        await _event(cid, user_id, "due_changed", {"from": c.get("due_at"), "to": at})
+    if c["status"] == "missed":
+        patch["status"] = "open"
+        await _event(cid, user_id, "status_changed", {"from": "missed", "to": "open"})
+    if patch:
+        await db.update("commitments", patch, id=cid)
+
+
+class PlanCall(BaseModel):
+    at: str = Field(max_length=40)
+    video: bool = False
+
+
+@app.post("/v1/commitments/{cid}/call")
+async def plan_call(cid: str, body: PlanCall, user_id: str = CurrentUser):
+    """Approve: Commit Call makes this call at that time. Approving it again changes it."""
+    row = await db.get("commitments", id=cid)
+    if not row or row.get("user_id") != user_id:
+        raise HTTPException(404, "commitment not found")       # only the person who promised
+    if row["status"] in ("fulfilled", "cancelled") or row.get("owner") == "client":
+        raise HTTPException(409, "There's no call to make for this commitment any more.")
+    at = _call_time(body.at)
+    who = (await _call_people([row], user_id)).get(cid)
+    if not who:
+        raise HTTPException(422, "Commit Call can't tell who this call is to.")
+    to = who.get("user_id")
+    if to and await db.get("chat_blocks", blocker=to, blocked=user_id):
+        raise HTTPException(409, f"{who['name']} can't be called right now.")
+    if row["status"] == "pending_review":
+        await db.update("commitments", {"status": "open", "confirmed_by_employee": True}, id=cid)
+        await _event(cid, user_id, "confirmed", {})
+    await _move_commitment(cid, user_id, at)
+    patch = {"at": at, "video": body.video and bool(to), "to_user": to, "to_name": who["name"],
+             "phone": who.get("phone"), "response": "pending", "suggested_at": None, "updated_at": now_iso()}
+    old = next(iter(await db.select("scheduled_calls", commitment_id=cid, status="scheduled")), None)
+    unchanged = False
+    if old:
+        if old.get("suggested_at") and parse_dt(old["suggested_at"]) == parse_dt(at):
+            patch["response"] = "accepted"                     # their own suggestion: nothing left to ask
+        elif parse_dt(old["at"]) == parse_dt(at) and old.get("to_user") == to:
+            patch["response"], patch["suggested_at"], unchanged = old["response"], old.get("suggested_at"), True
+        s = (await db.update("scheduled_calls", patch, id=old["id"]))[0]
+    else:
+        s = (await db.insert("scheduled_calls", {"commitment_id": cid, "from_user": user_id, **patch}))[0]
+    if not unchanged:
+        me = await name_of(user_id)
+        await _tell(s, to, f"{me} will call you at the time you suggested" if patch["response"] == "accepted"
+                    else f"{me} plans to call you")
+    return await _planned_view(s, user_id)
+
+
+@app.get("/v1/scheduled-calls")
+async def planned_calls(user_id: str = CurrentUser):
+    """Calls planned with me, both ways and in any mode; plus ones cancelled in the last day, so the
+    other phone can say so. Ones whose time passed long ago are left out."""
+    now = utcnow()
+    rows = await db.select("scheduled_calls", from_user=user_id, order="updated_at", desc=True, limit=100)
+    rows += await db.select("scheduled_calls", to_user=user_id, order="updated_at", desc=True, limit=100)
+
+    def shown(s: dict) -> bool:
+        if s["status"] == "scheduled":
+            return parse_dt(s["at"]) > now - timedelta(hours=12)
+        return (s["status"] == "cancelled" and s["from_user"] != user_id and s["response"] != "declined"
+                and parse_dt(s["at"]) > now and parse_dt(s["updated_at"]) > now - timedelta(days=1))
+
+    return [await _planned_view(s, user_id) for s in sorted(filter(shown, rows), key=lambda s: parse_dt(s["at"]))]
+
+
+class PlannedPatch(BaseModel):
+    # The person being called answers:
+    response: Literal["accepted", "suggested", "declined"] | None = None
+    suggested_at: str | None = Field(default=None, max_length=40)
+    # The caller:
+    cancel: bool = False
+    delay_minutes: int | None = Field(default=None, ge=1, le=60)      # "Snooze" when their phone rings
+    dialled: bool = False                                              # opened in the phone's own dialler
+
+
+@app.patch("/v1/scheduled-calls/{sid}")
+async def change_planned_call(sid: str, body: PlannedPatch, user_id: str = CurrentUser):
+    s = await db.get("scheduled_calls", id=sid)
+    if not s or user_id not in (s["from_user"], s.get("to_user")):
+        raise HTTPException(404, "planned call not found")
+    if s["status"] != "scheduled":
+        raise HTTPException(409, "This call has already been made or cancelled.")
+    me, patch = await name_of(user_id), {"updated_at": now_iso()}
+    if user_id == s["from_user"]:
+        if body.cancel:
+            await _cancel_planned(s, user_id)
+            return await _planned_view(await db.get("scheduled_calls", id=sid), user_id)
+        if body.dialled and not s.get("to_user"):
+            patch["status"] = "done"
+        elif body.delay_minutes:
+            # From now, not from the planned time: they press it while the phone is ringing.
+            patch["at"] = (utcnow() + timedelta(minutes=body.delay_minutes)).isoformat()
+            await _move_commitment(s["commitment_id"], user_id, patch["at"])
+        else:
+            raise HTTPException(422, "nothing to change")
+        s = (await db.update("scheduled_calls", patch, id=sid))[0]
+        if body.delay_minutes and s["response"] != "declined":
+            await _tell(s, s.get("to_user"), f"{me} will call you {body.delay_minutes} minutes later")
+        return await _planned_view(s, user_id)
+    if not body.response:
+        raise HTTPException(422, "accept, suggest another time, or decline")
+    patch["response"], patch["suggested_at"] = body.response, None
+    if body.response == "suggested":
+        if not body.suggested_at:
+            raise HTTPException(422, "suggest a time")
+        patch["suggested_at"] = _call_time(body.suggested_at)
+    s = (await db.update("scheduled_calls", patch, id=sid))[0]
+    await _tell(s, s["from_user"], {"accepted": f"{me} is expecting your call",
+                                    "suggested": f"{me} suggests another time for your call",
+                                    "declined": f"{me} can't take the planned call"}[body.response])
+    return await _planned_view(s, user_id)
 
 
 class CommentBody(BaseModel):

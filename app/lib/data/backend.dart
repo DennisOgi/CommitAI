@@ -58,7 +58,7 @@ abstract class Backend {
   Future<Contact> addContact({required String name, String? company, String? phone, String? email});
 
   Future<List<CallRecord>> calls();
-  Future<CallStart> startCall({bool pstn = false, String? calleeUserId, String? phone, String? contactId, String? displayName, bool video = false});
+  Future<CallStart> startCall({bool pstn = false, String? calleeUserId, String? phone, String? contactId, String? displayName, bool video = false, String? scheduledCallId});
   Future<AcceptResult> acceptCall(String callId);
   Future<void> declineCall(String callId);
   Future<void> endCall(String callId);
@@ -108,6 +108,17 @@ abstract class Backend {
 
   /// How hard the app reminds about a commitment: "low" | "medium" | "high".
   Future<void> updateCommitmentPriority(String id, String priority) async {}
+
+  /// Approve the call a commitment promised: Commit Call makes it at [at]. Again to change it.
+  Future<PlannedCall> planCall(String commitmentId, DateTime at, {bool video = false}) async =>
+      throw UnsupportedError('Planned calls need a Commit Call account.');
+
+  /// Calls planned with me, both ways (and ones the caller just cancelled).
+  Future<List<PlannedCall>> plannedCalls() async => const [];
+
+  /// Accept / suggest / decline one made to me, or cancel / delay one of mine.
+  Future<PlannedCall> changePlannedCall(String id, Map<String, dynamic> change) async =>
+      throw UnsupportedError('Planned calls need a Commit Call account.');
 
   // ---- Company onboarding (not available in the demo) ----
   Never _noDemo() => throw UnsupportedError('Not available in the demo.');

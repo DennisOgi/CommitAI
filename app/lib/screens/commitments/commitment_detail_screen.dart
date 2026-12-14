@@ -9,6 +9,7 @@ import '../../widgets/common.dart';
 import '../../chat/chat_service.dart';
 import '../call/call_detail_screen.dart';
 import '../chat/chat_screen.dart';
+import 'planned_call.dart';
 
 class CommitmentDetailScreen extends StatefulWidget {
   const CommitmentDetailScreen({super.key, required this.commitment});
@@ -150,6 +151,14 @@ class _CommitmentDetailScreenState extends State<CommitmentDetailScreen> {
         const SizedBox(height: 8),
         Text([if (c.employeeName != null && !mine) c.employeeName!, if (c.clientName != null) 'for ${c.clientName}'].join(' '),
             style: t.bodyLarge?.copyWith(color: AppColors.textDim)),
+        if (c.action != null)
+          CallActionChip(
+            c: c,
+            onChanged: () {
+              if (mounted) setState(() {});
+              _loadEvents();
+            },
+          ),
         const SizedBox(height: 18),
         Row(children: [
           Expanded(child: _Fact(icon: Icons.schedule_rounded, label: 'Deadline', value: c.dueAt == null ? 'None set' : '${shortDate(c.dueAt!)}, ${clock(c.dueAt!)}', sub: dueLabel(c.dueAt))),
