@@ -88,6 +88,19 @@ class ReminderService {
     } catch (_) {}
   }
 
+  /// The channels pushed notifications use, so they sound right the very first time.
+  Future<void> createChannels() async {
+    if (!supported) return;
+    try {
+      await _init();
+      final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      await android?.createNotificationChannel(const AndroidNotificationChannel('chat_messages', 'Messages',
+          description: 'New chat messages', importance: Importance.high));
+      await android?.createNotificationChannel(const AndroidNotificationChannel('commitments_ready', 'Commitments to review',
+          description: 'Commitments found in your calls, meetings and chats', importance: Importance.high));
+    } catch (_) {}
+  }
+
   Future<void> showMessage({required String conversationId, required String otherId, required String from, required String text}) async {
     if (!supported) return;
     try {

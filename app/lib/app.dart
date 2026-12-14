@@ -7,6 +7,7 @@ import 'screens/auth/welcome_screen.dart';
 import 'agenda/agenda.dart';
 import 'models/models.dart';
 import 'screens/agenda/reminder_call_screen.dart';
+import 'screens/call/in_call_screen.dart';
 import 'screens/call/incoming_call_screen.dart';
 import 'screens/call/post_call_review_screen.dart';
 import 'screens/chat/chat_screen.dart';
@@ -28,7 +29,7 @@ class CommitApp extends StatefulWidget {
 
 class _CommitAppState extends State<CommitApp> with WidgetsBindingObserver {
   final state = AppState();
-  Backend? _pushedFor;
+  (Backend, bool)? _pushedFor;
 
   @override
   void initState() {
@@ -56,6 +57,10 @@ class _CommitAppState extends State<CommitApp> with WidgetsBindingObserver {
       if (parts.length < 3) return;
       _openChat(parts[0], parts[1], parts.sublist(2).join('|'));
     };
+    PushService.onNews = (type) {
+      if (type == 'review_call') state.checkNewReviews();
+      if (type == 'scheduled_call') state.syncPlannedCalls();
+    };
     state.addListener(_onState);
   }
 
@@ -71,9 +76,11 @@ class _CommitAppState extends State<CommitApp> with WidgetsBindingObserver {
   void _onState() {
     if (state.status == AuthStatus.ready) _checkRingingReminder();
     final b = state.backend;
-    if (b != null && b != _pushedFor) {
-      _pushedFor = b;
-      PushService.init(b).catchError((_) {});
+    final push = state.session?.push ?? false;
+    // Once per sign-in, and again if the server switches push on later.
+    if (b != null && state.session != null && _pushedFor != (b, push)) {
+      _pushedFor = (b, push);
+      state.startPush().catchError((_) {});
     }
   }
 
@@ -151,7 +158,10 @@ class _CommitAppState extends State<CommitApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
-    if (s == AppLifecycleState.resumed) _checkRingingReminder();
+    if (s == AppLifecycleState.resumed) {
+      _checkRingingReminder();
+      state.resumed();
+    }
   }
 
   void _onIncoming() {
@@ -160,6 +170,13 @@ class _CommitAppState extends State<CommitApp> with WidgetsBindingObserver {
     state.incoming.value = null;
     final ctx = navigatorKey.currentContext;
     if (ctx != null) ScaffoldMessenger.maybeOf(ctx)?.clearSnackBars(); // nothing may cover the call
+    if (call.autoAccept) {
+      final calls = state.calls;
+      if (calls == null || calls.busy) return;
+      navigatorKey.currentState?.push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => const InCallScreen()));
+      calls.accept(call);
+      return;
+    }
     navigatorKey.currentState?.push(PageRouteBuilder(
       opaque: true,
       transitionDuration: const Duration(milliseconds: 350),

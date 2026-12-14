@@ -17,6 +17,12 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Push (ringing with the app closed) needs app/google-services.json from the Firebase project.
+// Without it the app still builds and checks for calls by itself.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 android {
     namespace = "com.commitai.commit_ai"
     compileSdk = flutter.compileSdkVersion

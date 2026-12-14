@@ -27,6 +27,10 @@ services:
       # Download link added to invites (SMS / WhatsApp). Set it in the dashboard; no new APK needed.
       - key: INVITE_URL
         sync: false
+      # Rings phones whose app is closed. Paste the whole Firebase key file here (Firebase → Project
+      # settings → Service accounts → Generate new private key). Empty = off.
+      - key: FCM_SERVICE_ACCOUNT_JSON
+        sync: false
       - key: LOG_LEVEL
         value: INFO
       # Set to this service's own https address after the first deploy,

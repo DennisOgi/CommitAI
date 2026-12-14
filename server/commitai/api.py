@@ -254,7 +254,8 @@ async def me(user_id: str = CurrentUser):
     org = await org_of(membership)
     return {
         "profile": profile,
-        "features": {"pstn_calls": settings.pstn_enabled, "invite_url": settings.invite_url or None},
+        "features": {"pstn_calls": settings.pstn_enabled, "invite_url": settings.invite_url or None,
+                     "push": pusher.enabled},
         "mode": presence["mode"],
         "membership": _public_member(membership) if membership else None,
         "organization": org,
@@ -713,6 +714,11 @@ class DeviceBody(BaseModel):
 
 @app.post("/v1/devices")
 async def register_device(body: DeviceBody, user_id: str = CurrentUser):
+    if body.push_token:
+        # A phone belongs to whoever is signed in on it now: the last user must not get its calls.
+        for d in await db.select("devices", push_token=body.push_token):
+            if d["user_id"] != user_id:
+                await db.update("devices", {"push_token": None, "updated_at": now_iso()}, id=d["id"])
     existing = await db.get("devices", user_id=user_id, platform=body.platform)
     row = {"user_id": user_id, **body.model_dump(), "updated_at": now_iso()}
     if existing:
@@ -1118,6 +1124,7 @@ async def _ring_app_user(callee_id, caller_call, caller_name, caller_id, caller_
             "type": "incoming_call", "call_id": callee_call["id"], "caller_name": caller_name,
             "room_url": room_url, "mode": callee_call["mode"], "recorded": str(callee_record).lower(),
             "video": str(bool(caller_call.get("video"))).lower(), "group": str(group).lower(),
+            "device_key": _device_key(callee_call["id"]),
         })
     elif routing.decision is Decision.off_duty and off_duty_org:
         log.info("off-duty corporate call to %s logged", callee_id)
@@ -1139,6 +1146,40 @@ async def incoming_calls(user_id: str = CurrentUser):
     return [{"call_id": r["id"], "caller_name": r.get("counterpart_name") or "Caller", "mode": r["mode"],
              "recorded": is_recorded(r), "room_url": r.get("daily_room_url"), "video": bool(r.get("video")),
              "group": bool(r.get("group_call"))} for r in rows]
+
+
+def _device_key(call_id: str) -> str:
+    """Lets a phone woken by a push answer for that one call without the user's sign-in, which a
+    closed app can't renew. Good only for saying "ringing here" or "declined"."""
+    return hmac.new(settings.internal_api_key.encode(), f"device:{call_id}".encode(), hashlib.sha256).hexdigest()
+
+
+class DeviceAnswer(BaseModel):
+    key: str = Field(max_length=128)
+    event: Literal["ringing", "declined"]
+
+
+@app.post("/v1/calls/{call_id}/device")
+async def device_answer(call_id: str, body: DeviceAnswer):
+    """From a phone whose app is closed: it's ringing, or the user declined on the lock screen."""
+    if not hmac.compare_digest(body.key.encode(), _device_key(call_id).encode()):
+        raise HTTPException(403, "not for this call")
+    call = await db.get("calls", id=call_id)
+    if not call or call["status"] != "ringing" or call["direction"] != "inbound":
+        return {"ringing": False}      # over (or answered in the app) already: nothing to decline
+    if body.event == "declined":
+        await decline_call(call_id, call["user_id"])
+        return {"ringing": False}
+    if not call.get("delivered_at"):
+        await db.update("calls", {"delivered_at": now_iso()}, id=call_id)
+    return {"ringing": True}
+
+
+async def _stop_ringing(leg: dict) -> None:
+    """The caller hung up first: a closed app has no other way to know."""
+    if leg.get("direction") == "inbound" and leg.get("user_id"):
+        await pusher.send(await device_tokens(leg["user_id"]), high_priority=True, data={
+            "type": "call_ended", "call_id": leg["id"], "caller_name": leg.get("counterpart_name") or "Caller"})
 
 
 class MeetingBody(BaseModel):
@@ -1274,6 +1315,7 @@ async def _settle_meeting(room: str) -> None:
             if c["status"] == "ringing":
                 await db.update("calls", {"status": "missed", "ended_at": now, "processing": "not_applicable"},
                                 id=c["id"])
+                await _stop_ringing(c)
 
 
 @app.post("/v1/calls/{call_id}/end")
@@ -1288,6 +1330,8 @@ async def end_call(call_id: str, user_id: str = CurrentUser):
             if not c.get("answered_at"):
                 patch["processing"] = "not_applicable"   # nobody talked: nothing to transcribe
             await db.update("calls", patch, id=c["id"])
+            if c["status"] == "ringing" and c["id"] != call_id:
+                await _stop_ringing(c)
     if call.get("group_call"):
         await _settle_meeting(call["daily_room"])
     return {"ok": True}
@@ -1698,6 +1742,7 @@ async def daily_dialin(request: Request):
         await pusher.send(await device_tokens(employee), high_priority=True, data={
             "type": "incoming_call", "call_id": row["id"], "caller_name": row["counterpart_name"],
             "room_url": room.url, "mode": "corporate", "recorded": "true",
+            "device_key": _device_key(row["id"]),
         })
     return {"ok": True}
 

@@ -14,7 +14,11 @@ class IncomingCall {
     this.roomUrl,
     this.video = false,
     this.group = false,
+    this.autoAccept = false,
   });
+
+  /// Already accepted on the phone's native call screen: connect, don't ask again.
+  final bool autoAccept;
 
   /// An invitation to a meeting (conference call).
   final bool group;

@@ -99,6 +99,8 @@ class Settings:
     # Firebase Cloud Messaging (HTTP v1) for ringing devices.
     fcm_project_id: str = os.getenv("FCM_PROJECT_ID", "")
     fcm_service_account_file: str = os.getenv("FCM_SERVICE_ACCOUNT_FILE", "")
+    # The key file's whole contents, for hosts where pasting a setting is easier (Render).
+    fcm_service_account_json: str = os.getenv("FCM_SERVICE_ACCOUNT_JSON", "")
 
     reminder_lead_hours: int = int(os.getenv("REMINDER_LEAD_HOURS", "24"))
     scheduler_interval_s: int = int(os.getenv("SCHEDULER_INTERVAL_S", "300"))

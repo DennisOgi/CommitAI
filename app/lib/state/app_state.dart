@@ -20,6 +20,7 @@ import '../data/demo_backend.dart';
 import '../models/models.dart';
 import '../services/contact_sync.dart';
 import '../services/phone_link.dart';
+import '../services/push_service.dart';
 import '../services/reminder_service.dart';
 
 enum AuthStatus { loading, signedOut, offline, onboarding, ready }
@@ -331,6 +332,7 @@ class AppState extends ChangeNotifier {
     chat = null;
     if (b is! DemoBackend && AppConfig.supabaseEnabled && sb.Supabase.instance.client.auth.currentSession != null) {
       final c = ChatService(session!.profile.id, onIncoming: (summary, m) {
+        if (_pushCovers) return; // Android shows the pushed one
         unawaited(ReminderService.instance
             .showMessage(conversationId: summary.id, otherId: summary.otherId, from: summary.otherName, text: m.body));
       }, onSent: (conv, id) => unawaited(b.notifyChat(conv, id).catchError((_) {})));
@@ -445,9 +447,9 @@ class AppState extends ChangeNotifier {
 
   /// Bring planned calls up to date: the alarms on this phone, the list on screen, and a
   /// notification for anything new from the other side (asked once per change).
-  Future<void> syncPlannedCalls() async {
+  Future<void> syncPlannedCalls({bool announce = true}) async {
     final b = backend, uid = session?.profile.id;
-    if (b == null || uid == null || b is DemoBackend) return;
+    if (b == null || uid == null || b is DemoBackend || _pushCovers) return;
     try {
       final all = await b.plannedCalls();
       if (backend != b) return;
@@ -464,7 +466,7 @@ class AppState extends ChangeNotifier {
         fresh.add(tag);
         // Accepting it here isn't news, only a time that moved afterwards is.
         final mineAlready = !p.outgoing && p.active && p.response == 'accepted' && _answeredHere.remove(p.id);
-        if (tell && !mineAlready && (!p.active || p.at.isAfter(DateTime.now()))) await ReminderService.instance.showPlanned(p);
+        if (announce && tell && !mineAlready && (!p.active || p.at.isAfter(DateTime.now()))) await ReminderService.instance.showPlanned(p);
       }
       if (fresh.isNotEmpty) {
         final keep = [...seen, ...fresh];
@@ -479,9 +481,9 @@ class AppState extends ChangeNotifier {
 
   /// Tell the user when commitments from a call, meeting or chat are waiting for them
   /// (without push this is how they find out). Each one is announced once.
-  Future<void> checkNewReviews() async {
+  Future<void> checkNewReviews({bool announce = true}) async {
     final b = backend, uid = session?.profile.id;
-    if (b == null || uid == null || b is DemoBackend) return;
+    if (b == null || uid == null || b is DemoBackend || _pushCovers) return;
     try {
       final waiting = await b.commitments(status: 'pending_review');
       final key = 'announced_reviews:$uid';
@@ -498,7 +500,7 @@ class AppState extends ChangeNotifier {
             : e.value.first.source == 'chat'
                 ? 'chat'
                 : 'call';
-        await ReminderService.instance.showReview(callId: e.key, count: e.value.length, what: what);
+        if (announce) await ReminderService.instance.showReview(callId: e.key, count: e.value.length, what: what);
       }
       final all = {...seen, ...fresh.map((c) => c.id)}.toList();
       await _prefs?.setStringList(key, all.length > 500 ? all.sublist(all.length - 500) : all);
@@ -512,8 +514,18 @@ class AppState extends ChangeNotifier {
   /// A call is ringing for us. Ring the phone *now*, from here: the incoming-call screen isn't
   /// drawn while the app is in the background, so ringing can't wait for it.
   void _onIncomingCall(IncomingCall call) {
+    if (call.autoAccept) {
+      _seenRings.add(call.callId);
+      _ringWatch?.cancel();
+      unawaited(CallService.stopRing());
+      incoming.value = call; // connects straight away, without ringing again
+      return;
+    }
+    // The same call can arrive twice: pushed, and found by the app's own check.
+    if (backend is! DemoBackend && !_seenRings.add(call.callId)) return;
     incoming.value = call;
     if (backend is DemoBackend) return;
+    if (pushReady) unawaited(PushService.takeOver(call.callId));
     unawaited(CallService.ring(call.callerName.split(' · ').first, work: call.mode == AppMode.corporate));
     _ringWatch?.cancel();
     final b = backend!, started = DateTime.now();
@@ -533,6 +545,39 @@ class AppState extends ChangeNotifier {
     });
   }
 
+  /// Calls and news reach this phone by push, even with the app closed. False until Firebase is
+  /// set up on the server and this phone has registered: the app then checks by itself, as before.
+  bool pushReady = false;
+
+  bool get _inBackground => switch (WidgetsBinding.instance.lifecycleState) {
+        null || AppLifecycleState.resumed || AppLifecycleState.inactive => false,
+        _ => true,
+      };
+
+  /// Push is doing the work right now (so the app must not ring or notify a second time).
+  bool get _pushCovers => pushReady && _inBackground;
+
+  Future<void> startPush() async {
+    final b = backend;
+    if (b == null || b is DemoBackend) return;
+    final ok = session?.push == true && await PushService.start(b);
+    if (backend != b || ok == pushReady) return;
+    pushReady = ok;
+    if (ok) {
+      await CallService.standby(false); // no more permanent "Ready for calls" notification
+      await _askBattery();
+    } else {
+      await _startStandby(b);
+    }
+  }
+
+  /// Back on screen: catch up quietly, as the notifications were already shown by push.
+  void resumed() {
+    if (!pushReady) return;
+    unawaited(checkNewReviews(announce: false));
+    unawaited(syncPlannedCalls(announce: false));
+  }
+
   /// "Ring when the app is in the background" (Android). On by default.
   bool get ringInBackground => _prefs?.getBool('ring_in_background') ?? true;
 
@@ -550,10 +595,14 @@ class AppState extends ChangeNotifier {
   /// Keep the app able to notice calls in the background (no push yet), and ask once to be
   /// exempt from battery restrictions, which some phones (Tecno, Infinix, Xiaomi…) apply hard.
   Future<void> _startStandby(Backend b, {bool askBattery = false}) async {
-    if (b is DemoBackend || AppConfig.pushEnabled || kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (b is DemoBackend || pushReady || kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     if (!ringInBackground) return;
     await CallService.standby(true);
-    if (askBattery || !(_prefs?.getBool('asked_battery') ?? false)) {
+    await _askBattery(again: askBattery);
+  }
+
+  Future<void> _askBattery({bool again = false}) async {
+    if (again || !(_prefs?.getBool('asked_battery') ?? false)) {
       await _prefs?.setBool('asked_battery', true);
       try {
         if (!await perm.Permission.ignoreBatteryOptimizations.isGranted) {
@@ -567,12 +616,13 @@ class AppState extends ChangeNotifier {
   void _startRingPolling(Backend b) {
     _ringPoll?.cancel();
     _seenRings.clear();
-    if (b is DemoBackend || AppConfig.pushEnabled) return;
+    if (b is DemoBackend) return;
     _ringPoll = Timer.periodic(const Duration(seconds: 3), (_) async {
       if (backend != b || (calls?.busy ?? false) || incoming.value != null) return;
+      if (_pushCovers) return; // closed or in the background: calls are pushed
       try {
         for (final call in await b.ringing()) {
-          if (_seenRings.add(call.callId)) b.incoming.add(call);
+          if (!_seenRings.contains(call.callId)) b.incoming.add(call);
         }
       } catch (_) {
         // Offline or server restarting; try again on the next tick.
@@ -588,6 +638,8 @@ class AppState extends ChangeNotifier {
     _ringPoll?.cancel();
     _ringWatch?.cancel();
     _reviewTimer?.cancel();
+    await PushService.stop().catchError((_) {}); // while still signed in
+    pushReady = false;
     await CallService.stopRing();
     await CallService.standby(false);
     await _prefs?.remove('demo_persona');

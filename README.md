@@ -454,7 +454,7 @@ Two-phone app-to-app test:
 | `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `EXTRACTION_MODEL` / `TTS_VOICE` | OpenAI-compatible alternative | — |
 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | database (empty = in-memory demo) | — |
 | `SUPABASE_JWT_SECRET` | only for legacy HS256 projects (otherwise JWKS is used) | — |
-| `FCM_PROJECT_ID` / `FCM_SERVICE_ACCOUNT_FILE` | push notifications | — |
+| `FCM_SERVICE_ACCOUNT_JSON` (or `FCM_SERVICE_ACCOUNT_FILE`) | push: the whole Firebase key file, pasted. Rings phones whose app is closed | — |
 | `REMINDER_LEAD_HOURS` / `SCHEDULER_INTERVAL_S` | accountability loop timing | `24` / `300` |
 | `LOG_LEVEL` | server log level | `INFO` |
 
@@ -541,8 +541,10 @@ serverless platforms can't run the call bot, which holds a live audio connection
    `https://<PUBLIC_URL>/webhooks/daily/dialin`; store each employee's direct number in
    `memberships.corporate_did`.
 3. **Gemini:** enable billing on the key.
-4. **Push:** create a Firebase project, add `google-services.json` / `GoogleService-Info.plist` to the
-   app, set `FCM_*` on the server, build with `PUSH_ENABLED=true`. For reliable background ringing on
+4. **Push:** create a Firebase project with an Android app `com.commitai.commit_ai`, put its
+   `google-services.json` in `app/android/app/`, paste a service account key into the server's
+   `FCM_SERVICE_ACCOUNT_JSON`, build with `PUSH_ENABLED=true`. Until all of it is there the app keeps
+   checking for calls by itself while open or in the background. For reliable background ringing on
    iOS, add PushKit VoIP pushes.
 5. **App release:** create `app/android/key.properties` (upload keystore; never commit it), set
    `TERMS_URL` / `PRIVACY_URL`, then `flutter build appbundle --release --dart-define-from-file=env/prod.json`.

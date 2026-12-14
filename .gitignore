@@ -19,3 +19,7 @@ tools/
 .DS_Store
 Thumbs.db
 *.log
+
+# Firebase (per installation)
+app/android/app/google-services.json
+*firebase-adminsdk*.json
