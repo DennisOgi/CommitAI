@@ -161,3 +161,21 @@ def test_message_shape():
     assert "notification" not in m and m["android"] == {"priority": "high", "ttl": "45s"}
     m = push.Pusher.message("t", {"type": "chat_message"}, "Ada", "Hi", False, "chat-1")
     assert m["android"]["notification"] == {"channel_id": "chat_messages", "tag": "chat-1"}
+
+
+def test_google_sign_in_really_runs(monkeypatch):
+    """The real token refresh, up to the network: a missing package here means push never works."""
+    from google.auth.exceptions import TransportError
+    from google.auth.transport.requests import Request
+
+    asked = []
+
+    def no_network(self, url, **_kw):
+        asked.append(url)
+        raise TransportError("offline")
+    monkeypatch.setattr(Request, "__call__", no_network)
+    paste(monkeypatch, json.dumps(_key()))
+    p = push.Pusher()
+    with pytest.raises(TransportError):
+        asyncio.run(p._access_token())
+    assert asked and asked[0] == "https://oauth2.googleapis.com/token"
