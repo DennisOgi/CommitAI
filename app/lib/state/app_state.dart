@@ -581,6 +581,14 @@ class AppState extends ChangeNotifier {
     unawaited(syncPlannedCalls(announce: false));
   }
 
+  /// Reminders that ring also say what they're about, out loud. On by default.
+  bool get speakReminders => _prefs?.getBool('speak_reminders') ?? true;
+
+  Future<void> setSpeakReminders(bool on) async {
+    await _prefs?.setBool('speak_reminders', on);
+    notifyListeners();
+  }
+
   /// "Ring when the app is in the background" (Android). On by default.
   bool get ringInBackground => _prefs?.getBool('ring_in_background') ?? true;
 

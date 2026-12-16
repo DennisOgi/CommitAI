@@ -115,6 +115,11 @@ class MainActivity : FlutterFragmentActivity() {
                         call.argument<Boolean>("work") ?: false,
                     )
                     "stopRing" -> CallAlerts.stopRinging(this)
+                    "speak" -> {
+                        Speaker.speak(this, call.argument<String>("text") ?: "") { ok -> result.success(ok) }
+                        return@setMethodCallHandler   // answers when it has finished speaking
+                    }
+                    "stopSpeaking" -> Speaker.stop()
                     "calling" -> CallAlerts.startCalling()
                     "ringback" -> CallAlerts.startRingback()
                     "stopRingback" -> CallAlerts.stopRingback()

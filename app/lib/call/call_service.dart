@@ -44,6 +44,21 @@ class CallService {
     await _call('ring', {'caller': caller, 'work': work});
   }
 
+  /// Says [text] aloud in the phone's most natural English voice (Android). Completes when done.
+  static Future<bool> speak(String text) async {
+    try {
+      return await _channel.invokeMethod<bool>('speak', {'text': text}) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> stopSpeaking() async {
+    try {
+      await _channel.invokeMethod('stopSpeaking');
+    } catch (_) {}
+  }
+
   static Future<void> stopRing() async {
     if (!_ringing) return;
     _ringing = false;

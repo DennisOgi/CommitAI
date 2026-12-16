@@ -13,6 +13,32 @@ import '../../state/app_state.dart';
 import '../../widgets/common.dart';
 import '../commitments/planned_call.dart';
 
+/// What the voice says: "Hi Dr. It's time for your call with Stella. Answer, and I'll ring them for you."
+String spokenReminder(String kind, String what, DateTime? due, String fullName, {DateTime? now}) {
+  final first = fullName.trim().split(RegExp(r'\s+')).first.replaceAll('.', '');
+  final hi = first.isEmpty ? 'Hi.' : 'Hi $first.';
+  String at(DateTime t) {
+    final h = t.hour % 12 == 0 ? 12 : t.hour % 12;
+    final m = t.minute == 0 ? '' : ':${t.minute.toString().padLeft(2, '0')}';
+    return '$h$m ${t.hour < 12 ? 'A M' : 'P M'}';
+  }
+
+  final task = what.trim().replaceAll(RegExp(r'[.!]+$'), '');
+  final late = due != null && due.isBefore((now ?? DateTime.now()).subtract(const Duration(minutes: 2)));
+  return switch (kind) {
+    'p' => "$hi It's time for your call with $task. Answer, and I'll ring them for you.",
+    'e' => due == null ? '$hi $task is starting.' : '$hi $task starts at ${at(due)}.',
+    'c' => due == null
+        ? '$hi A reminder about your commitment: $task.'
+        : late
+            ? '$hi Your commitment to ${_lower(task)} was due at ${at(due)}.'
+            : '$hi Your commitment to ${_lower(task)} is due at ${at(due)}.',
+    _ => '$hi Reminder: $task.',
+  };
+}
+
+String _lower(String s) => s.isEmpty ? s : s[0].toLowerCase() + s.substring(1);
+
 /// A high-priority reminder, shown like an incoming call: the phone rings until you answer.
 /// [payload] is the notification's "remind:<kind>:<id>:<due ms>:<style>:<what>".
 class ReminderCallScreen extends StatefulWidget {
@@ -39,11 +65,36 @@ class _ReminderCallScreenState extends State<ReminderCallScreen> with SingleTick
     // The notification was ringing; on screen now, ring from here (and stop the notification).
     ReminderService.instance.stopRinging();
     CallService.ring(_what);
-    _autoStop = Timer(const Duration(seconds: 60), () => CallService.stopRing());
+    _autoStop = Timer(const Duration(seconds: 60), () {
+      _over = true;
+      CallService.stopRing();
+    });
+    // A few rings, then a voice says what it's about; again later if still unanswered.
+    for (final s in const [4, 28]) {
+      _voice.add(Timer(Duration(seconds: s), _say));
+    }
+  }
+
+  bool _over = false;
+  final _voice = <Timer>[];
+
+  Future<void> _say() async {
+    if (_over || !mounted) return;
+    final app = AppScope.read(context);
+    if (!app.speakReminders) return;
+    final text = spokenReminder(_kind, _what, _due, app.session?.profile.fullName ?? '');
+    await CallService.stopRing();
+    await CallService.speak(text);
+    if (!_over && mounted) await CallService.ring(_what); // keep ringing until answered
   }
 
   @override
   void dispose() {
+    _over = true;
+    for (final t in _voice) {
+      t.cancel();
+    }
+    CallService.stopSpeaking();
     _autoStop?.cancel();
     CallService.stopRing();
     _pulse.dispose();
@@ -51,7 +102,9 @@ class _ReminderCallScreenState extends State<ReminderCallScreen> with SingleTick
   }
 
   Future<void> _done() async {
+    _over = true;
     HapticFeedback.mediumImpact();
+    unawaited(CallService.stopSpeaking());
     await CallService.stopRing();
     if (!mounted) return;
     final app = AppScope.read(context);
@@ -77,7 +130,9 @@ class _ReminderCallScreenState extends State<ReminderCallScreen> with SingleTick
 
   /// An approved call: answered, so now Commit Call rings the other person.
   Future<void> _callNow() async {
+    _over = true;
     HapticFeedback.mediumImpact();
+    unawaited(CallService.stopSpeaking());
     await CallService.stopRing();
     if (!mounted) return;
     final nav = Navigator.of(context);
@@ -87,6 +142,8 @@ class _ReminderCallScreenState extends State<ReminderCallScreen> with SingleTick
   }
 
   Future<void> _snooze() async {
+    _over = true;
+    unawaited(CallService.stopSpeaking());
     await CallService.stopRing();
     if (!mounted) return;
     if (_kind == 'p') {

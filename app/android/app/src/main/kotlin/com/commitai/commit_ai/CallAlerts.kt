@@ -34,6 +34,7 @@ object CallAlerts {
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
     private var ringback: ToneGenerator? = null
+    private var savedRingVolume: Int? = null
 
     fun startRinging(activity: Activity, caller: String, work: Boolean) {
         stopRinging(activity)
@@ -41,6 +42,16 @@ object CallAlerts {
         val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val mode = audio.ringerMode
         if (mode == AudioManager.RINGER_MODE_NORMAL) {
+            // Ring at full volume, like an alarm, then give the user their own volume back.
+            try {
+                val now = audio.getStreamVolume(AudioManager.STREAM_RING)
+                val max = audio.getStreamMaxVolume(AudioManager.STREAM_RING)
+                if (now < max) {
+                    audio.setStreamVolume(AudioManager.STREAM_RING, max, 0)
+                    savedRingVolume = now
+                }
+            } catch (_: Exception) {   // "Do not disturb" can forbid it: ring at their volume then
+            }
             try {
                 val uri = RingtoneManager.getActualDefaultRingtoneUri(ctx, RingtoneManager.TYPE_RINGTONE)
                     ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
@@ -88,6 +99,14 @@ object CallAlerts {
         } catch (_: Exception) {
         }
         vibrator = null
+        savedRingVolume?.let { v ->
+            try {
+                (activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+                    .setStreamVolume(AudioManager.STREAM_RING, v, 0)
+            } catch (_: Exception) {
+            }
+        }
+        savedRingVolume = null
         activity.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         showOverLockScreen(activity, false)
     }

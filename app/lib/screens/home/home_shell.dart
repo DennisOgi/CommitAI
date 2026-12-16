@@ -321,6 +321,19 @@ class _HomeShellState extends State<HomeShell> {
                   },
                 ),
               ),
+            if (defaultTargetPlatform == TargetPlatform.android && !app.isDemo)
+              StatefulBuilder(
+                builder: (context, setSheet) => SwitchListTile(
+                  secondary: const Icon(Icons.record_voice_over_rounded),
+                  title: const Text('Speak reminders'),
+                  subtitle: const Text('A voice tells you what the reminder is about.'),
+                  value: app.speakReminders,
+                  onChanged: (v) async {
+                    await app.setSpeakReminders(v);
+                    setSheet(() {});
+                  },
+                ),
+              ),
             const Divider(),
             ListTile(
               leading: const Icon(Icons.logout_rounded, color: AppColors.danger),
