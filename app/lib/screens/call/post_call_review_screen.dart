@@ -219,9 +219,9 @@ class _PostCallReviewScreenState extends State<PostCallReviewScreen> {
               onPressed: _saving
                   ? null
                   : () async {
-                      final ok = await ignoreReview(context,
+                      // Closes this screen itself when done.
+                      await ignoreReview(context,
                           callId: widget.callId, mode: d.call.mode, commitmentIds: [for (final x in _drafts) x.c.id]);
-                      if (ok && context.mounted) Navigator.of(context).pop();
                     },
               child: const Text('Ignore'),
             ),

@@ -75,3 +75,36 @@ def test_detected_call_promise_has_its_time():
     mon = datetime(2026, 12, 14, 10, 0, tzinfo=ZoneInfo("Africa/Lagos"))
     [c] = HeuristicExtractor("Africa/Lagos").detect("I will call you tomorrow at 2pm", "employee", 0, mon)
     assert c.due_at.startswith("2026-12-15T14:00")
+
+
+def test_spoken_clock_times():
+    t = datetime(2026, 12, 16, 10, 4, tzinfo=ZoneInfo("Africa/Lagos"))
+    for said, hh, mm, day in [("by quarter past ten", 10, 15, 16), ("quarter to eleven", 10, 45, 16),
+                              ("half past two", 14, 30, 16), ("in ten minutes", 10, 14, 16),
+                              ("in half an hour", 10, 34, 16), ("ten fifteen", 10, 15, 16),
+                              ("tomorrow at quarter past ten", 10, 15, 17), ("five to six", 17, 55, 16)]:
+        due = resolve_due(said, t)
+        assert (due.day, due.hour, due.minute) == (day, hh, mm), said
+
+
+def test_the_words_said_beat_a_vague_deadline():
+    """The AI said "today" (5pm); the person said "by quarter past ten"."""
+    from commitai.extractor import ExtractedCommitment, Extraction, ground
+    tz = ZoneInfo("Africa/Lagos")
+    t = datetime(2026, 12, 16, 10, 4, tzinfo=tz)
+    quote = "I'm gonna call you back by quarter past ten."
+    seg = [Segment("employee", quote, 20_000)]
+    r = ground(Extraction([ExtractedCommitment("Call Stella back", "employee", quote, due_text="today",
+                                               due_at="2026-12-16T17:00:00+01:00")]), seg, t, tz)
+    assert r.commitments[0].due_at.startswith("2026-12-16T10:15")
+    # "in ten minutes" counts from when it was said, 3 minutes into the call.
+    quote = "I'll call you back in ten minutes."
+    r = ground(Extraction([ExtractedCommitment("Call back", "employee", quote, due_text="in ten minutes")]),
+               [Segment("employee", quote, 180_000)], t, tz)
+    assert r.commitments[0].due_at.startswith("2026-12-16T10:17")
+
+
+def test_gonna_is_a_promise():
+    t = datetime(2026, 12, 16, 10, 4, tzinfo=ZoneInfo("Africa/Lagos"))
+    found = HeuristicExtractor("Africa/Lagos").detect("I'm gonna call you back by quarter past ten.", "employee", 0, t)
+    assert found and found[0].due_at.startswith("2026-12-16T10:15")

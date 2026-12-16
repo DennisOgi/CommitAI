@@ -9,7 +9,7 @@ import 'models/models.dart';
 import 'screens/agenda/reminder_call_screen.dart';
 import 'screens/call/in_call_screen.dart';
 import 'screens/call/incoming_call_screen.dart';
-import 'screens/call/post_call_review_screen.dart';
+import 'screens/commitments/commitment_detail_screen.dart';
 import 'screens/chat/chat_screen.dart';
 import 'screens/commitments/planned_call.dart';
 import 'services/reminder_service.dart';
@@ -40,8 +40,7 @@ class _CommitAppState extends State<CommitApp> with WidgetsBindingObserver {
     // Tapping a message notification opens that chat.
     ReminderService.onTap = (payload, action) {
       if (payload.startsWith('review:')) {
-        final callId = payload.substring(7);
-        navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => PostCallReviewScreen(callId: callId)));
+        _openCommitments(); // they wait there, under "Needs your review"
         return;
       }
       if (payload.startsWith('remind:')) {
@@ -138,7 +137,25 @@ class _CommitAppState extends State<CommitApp> with WidgetsBindingObserver {
       } catch (_) {}
       return;
     }
-    if (parts.length > 4 && parts[4] == 'call') _showReminderCall(payload);
+    if (parts.length > 4 && parts[4] == 'call') {
+      _showReminderCall(payload);
+    } else if (parts.length > 2 && parts[1] == 'c') {
+      await _openCommitments(commitmentId: parts[2]);
+    }
+  }
+
+  /// A notification about commitments was tapped: the Commitments page, and the one it was about.
+  Future<void> _openCommitments({String? commitmentId}) async {
+    if (await _ready() == null) return;
+    final nav = navigatorKey.currentState;
+    if (nav == null) return;
+    if (!(state.calls?.busy ?? false)) nav.popUntil((r) => r.isFirst); // never closes a call
+    state.openTab.value = 'Commitments';
+    if (commitmentId == null) return;
+    try {
+      final c = (await state.backend!.commitments()).where((x) => x.id == commitmentId).firstOrNull;
+      if (c != null) await nav.push(MaterialPageRoute(builder: (_) => CommitmentDetailScreen(commitment: c)));
+    } catch (_) {}
   }
 
   void _showReminderCall(String payload) {

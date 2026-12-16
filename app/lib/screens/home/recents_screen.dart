@@ -7,7 +7,6 @@ import '../../widgets/common.dart';
 import '../../widgets/loader.dart';
 import '../../widgets/tiles.dart';
 import '../call/call_actions.dart';
-import '../call/post_call_review_screen.dart';
 import '../call/review_actions.dart';
 import 'keypad_screen.dart';
 import 'person_sheet.dart';
@@ -56,7 +55,7 @@ class RecentsScreen extends StatelessWidget {
                   count: waiting[pending.first.id]!.length,
                   more: pending.length - 1,
                   onReview: () async {
-                    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => PostCallReviewScreen(callId: pending.first.id)));
+                    await openReview(Navigator.of(context), pending.first.id);
                     reload();
                   },
                   onIgnore: () async {

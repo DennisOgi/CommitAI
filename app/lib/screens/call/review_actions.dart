@@ -3,6 +3,24 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/models.dart';
 import '../../state/app_state.dart';
+import 'post_call_review_screen.dart';
+
+String reviewRoute(String callId) => 'review:$callId';
+
+/// Opens a call's review, unless it's already open.
+Future<void> openReview(NavigatorState nav, String callId) async {
+  if (_openReviews.contains(callId)) return;
+  _openReviews.add(callId);
+  try {
+    await nav.push(MaterialPageRoute(
+        settings: RouteSettings(name: reviewRoute(callId)),
+        builder: (_) => PostCallReviewScreen(callId: callId)));
+  } finally {
+    _openReviews.remove(callId);
+  }
+}
+
+final _openReviews = <String>{};
 
 /// Calls whose review the user chose to ignore (work calls: the reminder is hidden only).
 Future<Set<String>> ignoredReviews() async {
@@ -40,6 +58,8 @@ Future<bool> ignoreReview(BuildContext context, {required String callId, require
     final ids = (prefs.getStringList('ignored_reviews') ?? <String>[])..add(callId);
     await prefs.setStringList('ignored_reviews', ids.length > 300 ? ids.sublist(ids.length - 300) : ids);
     app.refresh();
+    // Every copy of this review closes (it can be open twice, e.g. from two notifications).
+    if (context.mounted) Navigator.of(context).popUntil((r) => r.settings.name != reviewRoute(callId));
     return true;
   } catch (e) {
     if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));

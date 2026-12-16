@@ -95,10 +95,60 @@ _TIME_PATTERNS = [re.compile(x, re.I) for x in (
 )]
 
 
+_NUM_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+              "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20,
+              "twenty-five": 25, "twenty five": 25, "thirty": 30, "forty": 40, "forty-five": 45, "forty five": 45,
+              "fifty": 50, "a few": 3, "a couple of": 2, "couple of": 2}
+_NUM = r"(\d+|" + "|".join(sorted((re.escape(w) for w in _NUM_WORDS), key=len, reverse=True)) + r")"
+_HOURS_RE = "|".join(_HOUR_WORDS) + r"|\d{1,2}"
+_PAST_TO = {"quarter": 15, "half": 30, "five": 5, "ten": 10, "twenty": 20, "twenty-five": 25, "twenty five": 25}
+
+
+def _clockify(phrase: str) -> str:
+    """Spoken clock times as digits: "quarter past ten" -> "10:15", "half past two" -> "2:30",
+    "quarter to eleven" -> "10:45", "ten fifteen" -> "10:15", "half an hour" -> "30 minutes"."""
+    def hour(w: str) -> int:
+        return _HOUR_WORDS.get(w.lower()) or int(w)
+
+    def past(m: re.Match) -> str:
+        return f"{hour(m.group(2))}:{_PAST_TO[m.group(1).lower()]:02d}"
+
+    def to(m: re.Match) -> str:
+        h = hour(m.group(2)) - 1 or 12
+        return f"{h}:{60 - _PAST_TO[m.group(1).lower()]:02d}"
+
+    def pair(m: re.Match) -> str:
+        return f"{hour(m.group(1))}:{ {'fifteen': 15, 'thirty': 30, 'forty-five': 45, 'forty five': 45}[m.group(2).lower()]:02d}"
+
+    p = re.sub(r"\b(?:an? )?half (?:an )?hour\b", "30 minutes", phrase, flags=re.I)
+    keys = "|".join(sorted(_PAST_TO, key=len, reverse=True))
+    p = re.sub(rf"\b({keys})(?: minutes)? past ({_HOURS_RE})\b", past, p, flags=re.I)
+    p = re.sub(rf"\b({keys})(?: minutes)? (?:to|before) ({_HOURS_RE})\b(?! (?:minutes|hours|days))", to, p, flags=re.I)
+    p = re.sub(rf"\bhalf ({'|'.join(_HOUR_WORDS)})\b", lambda m: f"{hour(m.group(1))}:30", p, flags=re.I)
+    return re.sub(rf"\b({'|'.join(_HOUR_WORDS)}) (fifteen|thirty|forty-five|forty five)\b(?! (?:minutes|hours|mins))",
+                  pair, p, flags=re.I)
+
+
+def _in_minutes(phrase: str) -> tuple[int, str] | None:
+    """ "in ten minutes", "in 2 hours", "in a few minutes" -> (10, "minute")."""
+    m = re.search(rf"\bin (?:about |around |like )?{_NUM} (minute|min|hour|hr|day|week)s?\b", phrase.lower())
+    if not m:
+        return None
+    n = _NUM_WORDS.get(m.group(1)) or int(m.group(1))
+    return n, {"min": "minute", "hr": "hour"}.get(m.group(2), m.group(2))
+
+
+def exact(phrase: str) -> bool:
+    """Does the phrase say a clock time or "in N minutes/hours" (not just a day)?"""
+    hit = _in_minutes(phrase or "")
+    return bool(spoken_time(phrase or "") or (hit and hit[1] in ("minute", "hour")))
+
+
 def spoken_time(phrase: str) -> tuple[time, bool] | None:
-    """A clock time said out loud: "2pm", "14:30", "three o'clock", "noon", "by 2 tomorrow".
-    Returns (time, midnight?) or None. Without am/pm the part of day decides, else the usual
-    waking hours (1-6 means afternoon)."""
+    """A clock time said out loud: "2pm", "14:30", "three o'clock", "noon", "by 2 tomorrow",
+    "quarter past ten". Returns (time, midnight?) or None. Without am/pm the part of day decides,
+    else the usual waking hours (1-6 means afternoon)."""
+    phrase = _clockify(phrase)
     for pat in _TIME_PATTERNS:
         m = pat.search(phrase)
         if not m:
@@ -137,8 +187,9 @@ _OTHER_DATE = re.compile(
 def resolve_due(phrase: str, call_time: datetime) -> datetime | None:
     """Resolve the common spoken deadlines relative to the call time, including a clock time
     ("tomorrow at 2pm", "by 9 tonight", "at noon")."""
+    phrase = _clockify(phrase)
     day = _resolve_day(phrase, call_time)
-    if re.search(r"\bin (\d+|an?|one|two|three) (minute|hour)s?\b", phrase.lower()):
+    if (hit := _in_minutes(phrase)) and hit[1] in ("minute", "hour"):
         return day                                   # already exact
     spoken = spoken_time(phrase)
     if spoken is None:
@@ -159,9 +210,8 @@ def _resolve_day(phrase: str, call_time: datetime) -> datetime | None:
     """The day a spoken deadline means, at a default hour."""
     p = phrase.lower()
     base = call_time
-    if m := re.search(r"in (\d+|an?|one|two|three) (minute|hour|day|week)s?", p):
-        n = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3}.get(m.group(1)) or int(m.group(1))
-        unit = m.group(2)
+    if hit := _in_minutes(p):
+        n, unit = hit
         delta = {"minute": timedelta(minutes=n), "hour": timedelta(hours=n),
                  "day": timedelta(days=n), "week": timedelta(weeks=n)}[unit]
         target = base + delta
@@ -199,7 +249,7 @@ def _resolve_day(phrase: str, call_time: datetime) -> datetime | None:
 
 # ------------------------------------------------------------ heuristic ---
 _PROMISE = re.compile(
-    r"\b(i(?:'ll| will| shall)|we(?:'ll| will| shall)|i(?:'m| am) going to|we(?:'re| are) going to|"
+    r"\b(i(?:'ll| will| shall)|we(?:'ll| will| shall)|i(?:'m| am) (?:going to|gonna)|we(?:'re| are) (?:going to|gonna)|"
     r"let me|i can (?:get|send|have)|i promise|you(?:'ll| will) (?:have|get|receive)|"
     r"i(?:'ll| will) make sure|we(?:'ll| will) make sure|count on (?:me|us))\b",
     re.I,
@@ -208,7 +258,8 @@ _HEDGE = re.compile(r"\b(maybe|might|not sure|i think we could|possibly|perhaps|
 _DEADLINE = re.compile(
     r"\b(today|tonight|tomorrow(?: morning)?|this afternoon|end of (?:the )?(?:day|week|month)|eod|cob|"
     r"close of business|this week|next week|right away|immediately|asap|right after (?:this|the) call|"
-    r"in (?:\d+|an?|one|two|three) (?:minute|hour|day|week)s?|"
+    r"in (?:\d+|an?|a few|a couple of|one|two|three|five|ten|fifteen|twenty|thirty|forty-five) (?:minute|min|hour|day|week)s?|"
+    r"(?:at |by |around )?(?:quarter|half) (?:past|to) \w+|"
     r"(?:by |on |this |next )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b",
     re.I,
 )
@@ -421,7 +472,16 @@ def ground(result: Extraction, segments: list[Segment], call_time: datetime, tz:
         # Calendar arithmetic is ours, not the model's: when the spoken deadline ("by Friday",
         # "tomorrow morning", "next Tuesday") is one we can resolve, that wins. Small/fast models
         # get the phrase right far more reliably than the date it means.
-        if c.due_text and (resolved := resolve_due(c.due_text, call_time)):
+        # Measured from when it was said ("in ten minutes" said 5 minutes into the call).
+        moment = call_time + timedelta(milliseconds=c.quote_offset_ms or 0)
+        from_text = resolve_due(c.due_text, moment) if c.due_text else None
+        # The exact words win over the AI's paraphrase: "call you back by quarter past ten" is 10:15
+        # even when the deadline came back as just "today".
+        from_quote = resolve_due(c.quote, moment) if c.quote and exact(c.quote) else None
+        if from_quote and not (c.due_text and exact(c.due_text)) and (
+                from_text is None or from_text.date() == from_quote.date()):
+            c.due_at = from_quote.isoformat()
+        elif from_text and (resolved := from_text):
             said = spoken_time(c.quote or "")
             if said and not said[1] and not spoken_time(c.due_text) and c.due_at:
                 try:

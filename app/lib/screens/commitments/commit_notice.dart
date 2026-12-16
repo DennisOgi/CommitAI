@@ -1,13 +1,11 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/theme.dart';
 import '../home/invite.dart';
 
 /// The note under Calls / Chats / Meetings: what Commit Call keeps track of, and a way to
-/// invite people. Quiet by design (small, muted, no box) so it never competes with the
-/// commitments themselves; once read, ✕ shrinks it to a single line (remembered).
+/// invite people. One short line; the full text only when tapped, and ✕ folds it again.
 class CommitNotice extends StatefulWidget {
   const CommitNotice({super.key});
 
@@ -16,17 +14,8 @@ class CommitNotice extends StatefulWidget {
 }
 
 class _CommitNoticeState extends State<CommitNotice> {
-  static const _key = 'commit_notice_compact';
-  bool _compact = false;
+  bool _compact = true;
   late final TapGestureRecognizer _invite = TapGestureRecognizer()..onTap = _openInvite;
-
-  @override
-  void initState() {
-    super.initState();
-    SharedPreferences.getInstance().then((p) {
-      if (mounted && (p.getBool(_key) ?? false)) setState(() => _compact = true);
-    }).catchError((_) {});
-  }
 
   @override
   void dispose() {
@@ -36,12 +25,7 @@ class _CommitNoticeState extends State<CommitNotice> {
 
   void _openInvite() => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const InviteScreen()));
 
-  Future<void> _setCompact(bool v) async {
-    setState(() => _compact = v);
-    try {
-      (await SharedPreferences.getInstance()).setBool(_key, v);
-    } catch (_) {}
-  }
+  void _setCompact(bool v) => setState(() => _compact = v);
 
   @override
   Widget build(BuildContext context) {
@@ -64,7 +48,7 @@ class _CommitNoticeState extends State<CommitNotice> {
                     Icon(Icons.verified_outlined, size: 15, color: accent),
                     const SizedBox(width: 6),
                     const Expanded(
-                      child: Text('Calls, chats and meetings are tracked', maxLines: 1, overflow: TextOverflow.ellipsis, style: muted),
+                      child: Text('What’s agreed is tracked', maxLines: 1, overflow: TextOverflow.ellipsis, style: muted),
                     ),
                     GestureDetector(onTap: _openInvite, child: Text('Invite', style: link)),
                     const SizedBox(width: 6),

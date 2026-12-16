@@ -55,6 +55,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     _app?.notice.removeListener(_showNotice);
+    _app?.openTab.removeListener(_openTab);
     _app?.removeListener(_modeChanged);
     PhoneLink.instance.actions.removeListener(_phoneAction);
     super.dispose();
@@ -100,7 +101,10 @@ class _HomeShellState extends State<HomeShell> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final app = AppScope.read(context);
-      _app = app..notice.addListener(_showNotice);
+      _app = app
+        ..notice.addListener(_showNotice)
+        ..openTab.addListener(_openTab);
+      _openTab();
       app.addListener(_modeChanged);
       _modeChanged();
       PhoneLink.instance
@@ -114,6 +118,14 @@ class _HomeShellState extends State<HomeShell> {
         _switch(AppMode.corporate);
       }
     });
+  }
+
+  void _openTab() {
+    final app = _app, label = app?.openTab.value;
+    if (app == null || label == null || !mounted) return;
+    app.openTab.value = null;
+    final i = _tabs(app).indexWhere((t) => t.label == label);
+    if (i >= 0) setState(() => _index = i);
   }
 
   List<_Tab> _tabs(AppState app) => [

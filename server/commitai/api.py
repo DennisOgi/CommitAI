@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import logging
 import re
+import difflib
 import secrets
 import time
 from collections import Counter, defaultdict, deque
@@ -1479,7 +1480,12 @@ async def review_call(call_id: str, body: ReviewBody, user_id: str = CurrentUser
             patch["priority"] = edit["priority"]
         await db.update("commitments", patch, id=cid, call_id=call_id)
         await _event(cid, user_id, "confirmed", {})
-    for cid in body.reject:
+    reject = list(body.reject)
+    if not body.accept and not body.add and reject:
+        # Ignored: nothing from this call may stay waiting, even what the phone hadn't loaded yet.
+        reject += [k["id"] for k in await db.select("commitments", call_id=call_id, status="pending_review")
+                   if k["id"] not in reject]
+    for cid in reject:
         await db.update("commitments", {"status": "cancelled"}, id=cid, call_id=call_id)
         await _event(cid, user_id, "status_changed", {"to": "cancelled", "reason": "rejected in review"})
     for item in body.add:
@@ -1983,6 +1989,7 @@ async def process_transcript(call_id: str, segments: list[Segment], voicemail: b
     if call["mode"] == "personal":
         # Personal calls are only transcribed temporarily, to find the commitments.
         await db.delete("transcript_segments", call_id=call_id)
+    peers = await _peer_commitments(call)
     created = []
     for c in result.commitments:
         due_at = c.due_at
@@ -1990,6 +1997,9 @@ async def process_transcript(call_id: str, segments: list[Segment], voicemail: b
             due_at = valid_iso(due_at)
         except HTTPException:
             due_at = None
+        # Both people on the call heard the same words: they get the same deadline.
+        if (twin := _same_words(c.quote, peers)) and twin.get("due_at"):
+            due_at = twin["due_at"]
         created.append(await _new_commitment(
             call, title=c.title[:200], detail=c.detail, quote=c.quote, quote_offset_ms=c.quote_offset_ms,
             due_at=due_at, due_text=c.due_text, category=c.category if c.category in CATEGORIES else "other",
@@ -2009,6 +2019,27 @@ async def process_transcript(call_id: str, segments: list[Segment], voicemail: b
                           title=f"{len(created)} commitment{'s' if len(created) != 1 else ''} from your call",
                           body=f"With {call.get('counterpart_name') or 'client'} — tap to confirm.")
     return {"call_id": call_id, "commitments": created, "summary": summary, "sentiment": result.sentiment}
+
+
+async def _peer_commitments(call: dict) -> list[dict]:
+    """What the other person's copy of this same call found (two-person app calls)."""
+    if call.get("group_call") or not call.get("daily_room"):
+        return []
+    out = []
+    for leg in await db.select("calls", daily_room=call["daily_room"]):
+        if leg["id"] != call["id"] and leg.get("user_id") != call.get("user_id"):
+            out += [k for k in await db.select("commitments", call_id=leg["id"]) if k.get("status") != "cancelled"]
+    return out
+
+
+def _same_words(quote: str | None, others: list[dict]) -> dict | None:
+    q = _norm(quote or "")
+    if len(q) < 8:
+        return None
+    best = max(others, key=lambda k: difflib.SequenceMatcher(None, q, _norm(k.get("quote") or "")).ratio(), default=None)
+    if best and difflib.SequenceMatcher(None, q, _norm(best.get("quote") or "")).ratio() >= 0.8:
+        return best
+    return None
 
 
 async def _new_commitment(call: dict, *, title: str, status: str, confirmed: bool = False, **kw) -> dict:

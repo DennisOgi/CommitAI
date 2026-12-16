@@ -33,17 +33,24 @@ class _InCallScreenState extends State<InCallScreen> with SingleTickerProviderSt
   void _onCall() {
     if (calls.phase != CallPhase.ended || _closing) return;
     _closing = true;
-    final app = AppScope.read(context);
     // Linger a little longer when there's an error, so the reason can be read.
-    Timer(Duration(milliseconds: calls.error != null ? 2500 : 900), () {
-      if (!mounted) return;
-      calls.reviewReady.value = null;
-      calls.dismiss();
-      app.refresh();
-      // Back to the app. The commitments wait on the Calls tab (Review / Ignore), never in a
-      // pop-up that could sit over the next incoming call.
-      Navigator.of(context).pop();
-    });
+    Timer(Duration(milliseconds: calls.error != null ? 2500 : 900), _close);
+  }
+
+  bool _closed = false;
+
+  /// Back to the app. The commitments wait on the Calls tab (Review / Ignore), never in a pop-up
+  /// that could sit over the next incoming call. Removes this very screen, whatever was opened
+  /// above it meanwhile (a plain "pop" would close that instead and leave "Call ended" behind).
+  void _close() {
+    if (!mounted || _closed) return;
+    _closed = true;
+    final app = AppScope.read(context);
+    calls.reviewReady.value = null;
+    if (calls.phase == CallPhase.ended) calls.dismiss();
+    app.refresh();
+    final route = ModalRoute.of(context);
+    if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
   }
 
   @override
@@ -70,6 +77,12 @@ class _InCallScreenState extends State<InCallScreen> with SingleTickerProviderSt
             : ModePalette.personal;
     return PopScope(
       canPop: !calls.busy,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop && calls.phase == CallPhase.ended) {
+          _closed = true;
+          calls.dismiss();
+        }
+      },
       child: ListenableBuilder(
         listenable: calls,
         builder: (context, _) {
@@ -140,7 +153,7 @@ class _InCallScreenState extends State<InCallScreen> with SingleTickerProviderSt
                             ? _LivePanel(calls: calls, accent: p.accent)
                             : const SizedBox(),
                   ),
-                      _Controls(calls: calls, accent: p.accent),
+                      _Controls(calls: calls, accent: p.accent, onClose: _close),
                       const SizedBox(height: 28),
                     ]),
                   ),
@@ -325,7 +338,8 @@ class _HintCard extends StatelessWidget {
 }
 
 class _Controls extends StatelessWidget {
-  const _Controls({required this.calls, required this.accent});
+  const _Controls({required this.calls, required this.accent, required this.onClose});
+  final VoidCallback onClose;
   final CallController calls;
   final Color accent;
 
@@ -360,7 +374,7 @@ class _Controls extends StatelessWidget {
       ]),
       const SizedBox(height: 26),
       GestureDetector(
-        onTap: calls.phase == CallPhase.ended ? null : calls.hangUp,
+        onTap: calls.phase == CallPhase.ended ? onClose : calls.hangUp, // ended: closes the screen
         child: Container(
           width: 76,
           height: 76,

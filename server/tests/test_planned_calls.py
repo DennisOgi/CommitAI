@@ -199,3 +199,16 @@ def test_an_accepted_call_rings_even_in_work_mode(c):
     r = c.post("/v1/calls", headers=H(CHIDI), json=dial).json()
     assert r["decision"] == "ring"
     c.post(f"/v1/calls/{r['call']['id']}/end", headers=H(CHIDI))
+
+
+def test_both_people_get_the_same_deadline():
+    """Each phone reads its own copy of the call; the second takes the first one's deadline."""
+    theirs = a_call(me=CHIDI, other=ADA, daily_room="same-call", direction="inbound")
+    due = soon(minutes=9)
+    promise(title="Call Ada back", me=CHIDI, call=theirs, due=due, due_text="in ten minutes", owner="client",
+            quote="I'm gonna call you back in ten minutes", status="pending_review")
+    mine = a_call(daily_room="same-call", processing="pending")
+    from commitai.extractor import Segment
+    out = run(api.process_transcript(mine, [Segment("employee", "I'm gonna call you back in ten minutes.", 600_000)]))
+    got = [x for x in out["commitments"] if "back" in x["title"].lower()]
+    assert got and datetime.fromisoformat(got[0]["due_at"]) == due

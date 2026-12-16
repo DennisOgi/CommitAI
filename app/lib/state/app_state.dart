@@ -119,6 +119,9 @@ class AppState extends ChangeNotifier {
   /// Latest incoming call waiting for an answer.
   final ValueNotifier<IncomingCall?> incoming = ValueNotifier(null);
 
+  /// A tab the home screen should show now (by its label), e.g. after a notification was tapped.
+  final ValueNotifier<String?> openTab = ValueNotifier(null);
+
   String? _corpSession;
   StreamSubscription<IncomingCall>? _incomingSub;
   SharedPreferences? _prefs;
