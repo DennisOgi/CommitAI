@@ -11,6 +11,7 @@ import '../call/call_actions.dart';
 import '../call/call_detail_screen.dart';
 import '../chat/chat_screen.dart';
 import 'invite.dart';
+import '../booking/book_call_screen.dart';
 import '../commitments/commitment_detail_screen.dart';
 
 /// Everything you can do with someone, from a tap on their name: call (app or phone),
@@ -173,6 +174,18 @@ class _PersonSheet extends StatelessWidget {
             showMeetingSheet(context, firstUserId: userId!, firstName: name);
           }),
         ]),
+        if (userId != null && userId != app.session?.profile.id && !app.isDemo)
+          Padding(
+            padding: const EdgeInsets.only(top: 14),
+            child: OutlinedButton.icon(
+              onPressed: () {
+                close();
+                Navigator.of(context).push(MaterialPageRoute(builder: (_) => BookCallScreen(userId: userId!, name: name)));
+              },
+              icon: const Icon(Icons.event_available_rounded),
+              label: Text('View $first’s calendar'),
+            ),
+          ),
         const SizedBox(height: 22),
         SectionLabel('Commitments with $first', padding: const EdgeInsets.fromLTRB(0, 0, 0, 8)),
         StreamBuilder<(List<Commitment>, List<CallRecord>)>(

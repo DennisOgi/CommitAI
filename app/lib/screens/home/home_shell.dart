@@ -9,6 +9,9 @@ import '../../state/app_state.dart';
 import '../../widgets/common.dart';
 import '../../widgets/phone_sheet.dart';
 import '../auth/corporate_login_sheet.dart';
+import '../billing/billing_screen.dart';
+import '../booking/availability_screen.dart';
+import '../../data/backend.dart';
 import '../commitments/commitments_screen.dart';
 import '../chat/chats_screen.dart';
 import '../team/company_screens.dart';
@@ -203,6 +206,31 @@ class _HomeShellState extends State<HomeShell> {
                   ? '${app.session!.membership?.title ?? ''} · ${app.session!.organization?.name ?? ''} · ${app.session!.membership?.employeeId ?? ''}'
                   : 'Personal profile'),
             ),
+            if (!app.isDemo)
+              ListTile(
+                leading: const Icon(Icons.timelapse_rounded),
+                title: const Text('Minutes'),
+                subtitle: FutureBuilder<BillingSummary?>(
+                  future: app.backend!.billing(),
+                  builder: (_, s) => Text(s.data == null
+                      ? 'Free minutes each month, then top up by card'
+                      : '${s.data!.total} min left${s.data!.enforced ? '' : ' · calls are free for now'}'),
+                ),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => const BillingScreen()));
+                },
+              ),
+            if (!app.isDemo)
+              ListTile(
+                leading: const Icon(Icons.event_available_rounded),
+                title: const Text('My free hours'),
+                subtitle: const Text('When people can book a call with you'),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AvailabilityScreen()));
+                },
+              ),
             ListTile(
             leading: const Icon(Icons.phone_iphone_rounded),
             title: const Text('Your phone number'),

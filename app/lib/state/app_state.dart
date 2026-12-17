@@ -355,7 +355,10 @@ class AppState extends ChangeNotifier {
     _reviewTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       checkNewReviews();
       syncPlannedCalls();
+      syncAppointments();
     });
+    unawaited(Future<void>.delayed(const Duration(seconds: 3), syncAppointments));
+    unawaited(Future<void>.delayed(const Duration(seconds: 8), syncBusy));
     unawaited(Future<void>.delayed(const Duration(seconds: 5), checkNewReviews));
     unawaited(Future<void>.delayed(const Duration(seconds: 2), syncPlannedCalls));
   }
@@ -432,6 +435,34 @@ class AppState extends ChangeNotifier {
 
   /// Calls planned with me, both ways ("I'll call you tomorrow at 2", approved).
   final plannedCalls = ValueNotifier<List<PlannedCall>>(const []);
+
+  /// Calls booked on my calendar, or that I asked for (Calendly-style).
+  final appointments = ValueNotifier<List<Appointment>>(const []);
+
+  Future<void> syncAppointments() async {
+    final b = backend;
+    if (b == null || b is DemoBackend) return;
+    try {
+      appointments.value = await b.appointments();
+    } catch (_) {}
+  }
+
+  DateTime? _busySynced;
+
+  /// Times my phone's calendar already has are not offered to people booking me. Only start and
+  /// end are sent, never titles. At most once an hour unless [force].
+  Future<void> syncBusy({bool force = false}) async {
+    final b = backend;
+    if (b == null || b is DemoBackend || !CalendarService.supported) return;
+    if (!force && _busySynced != null && DateTime.now().difference(_busySynced!) < const Duration(hours: 1)) return;
+    try {
+      if (!await CalendarService.permitted()) return;
+      final now = DateTime.now();
+      final events = await CalendarService.events(now, now.add(const Duration(days: 60)));
+      await b.saveBusy([for (final e in events) if (!e.allDay && e.end.isAfter(now)) (e.begin, e.end)]);
+      _busySynced = now;
+    } catch (_) {}
+  }
 
   Future<PlannedCall> planCall(String commitmentId, DateTime at, {bool video = false}) async {
     final p = await backend!.planCall(commitmentId, at, video: video);

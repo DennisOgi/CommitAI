@@ -12,7 +12,15 @@ class PlannedCall {
     this.status = 'scheduled',
     this.response = 'pending',
     this.suggestedAt,
+    this.meeting = false,
+    this.appointmentId,
   });
+
+  /// A meeting booked on a calendar (not a one-to-one call).
+  final bool meeting;
+
+  /// Booked on someone's calendar (not promised in a commitment).
+  final String? appointmentId;
 
   final String id;
 
@@ -53,6 +61,8 @@ class PlannedCall {
         status: (j['status'] as String?) ?? 'scheduled',
         response: (j['response'] as String?) ?? 'pending',
         suggestedAt: j['suggested_at'] == null ? null : DateTime.parse(j['suggested_at'] as String).toLocal(),
+        meeting: j['meeting'] == true,
+        appointmentId: j['appointment_id'] as String?,
       );
 }
 

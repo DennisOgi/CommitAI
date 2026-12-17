@@ -102,6 +102,17 @@ class Settings:
     # The key file's whole contents, for hosts where pasting a setting is easier (Render).
     fcm_service_account_json: str = os.getenv("FCM_SERVICE_ACCOUNT_JSON", "")
 
+    # Minutes and billing. Calls are paid for by whoever places them (the meeting's host).
+    # PAYSTACK_SECRET_KEY on = limits enforced and top-ups possible; off = usage only counted.
+    paystack_secret_key: str = os.getenv("PAYSTACK_SECRET_KEY", "")
+    free_minutes_per_user: int = int(os.getenv("FREE_MINUTES_PER_USER", "60"))       # each month
+    free_pool_minutes: int = int(os.getenv("FREE_POOL_MINUTES", "10000"))            # Daily's free minutes
+    # Free use stops at this share of the pool, so Daily never bills us for free users.
+    free_pool_reserve: float = float(os.getenv("FREE_POOL_RESERVE", "0.9"))
+    # [{"id", "name", "naira", "minutes"}]; empty = the defaults in billing.py.
+    billing_bundles: str = os.getenv("BILLING_BUNDLES", "")
+    low_balance_minutes: int = int(os.getenv("LOW_BALANCE_MINUTES", "10"))          # auto top-up below this
+
     reminder_lead_hours: int = int(os.getenv("REMINDER_LEAD_HOURS", "24"))
     scheduler_interval_s: int = int(os.getenv("SCHEDULER_INTERVAL_S", "300"))
 

@@ -7,6 +7,7 @@ import '../../models/models.dart';
 import '../../services/reminder_service.dart';
 import '../../state/app_state.dart';
 import '../../widgets/common.dart';
+import '../booking/appointments_card.dart';
 import '../commitments/commitment_detail_screen.dart';
 
 /// One thing on the agenda: a calendar appointment, a commitment deadline, or my own reminder.
@@ -205,6 +206,7 @@ class _AgendaScreenState extends State<AgendaScreen> {
             ),
           ),
           _DayStrip(selected: _day, items: all, onPick: (d) => setState(() => _day = d)),
+          if (!AppScope.of(context).isDemo) const AppointmentsCard(),
           if (!_calendar && CalendarService.supported)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),

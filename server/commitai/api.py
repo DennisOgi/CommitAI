@@ -258,7 +258,7 @@ async def me(user_id: str = CurrentUser):
     return {
         "profile": profile,
         "features": {"pstn_calls": settings.pstn_enabled, "invite_url": settings.invite_url or None,
-                     "push": pusher.enabled},
+                     "push": pusher.enabled, "billing": billing.enforced()},
         "mode": presence["mode"],
         "membership": _public_member(membership) if membership else None,
         "organization": org,
@@ -986,6 +986,7 @@ async def start_call(body: OutboundCall, user_id: str = CurrentUser):
         if not await db.get("profiles", id=callee):
             raise HTTPException(404, "That person no longer has a Commit Call account.")
         phone, channel, counterpart = None, "app", await name_of(callee)
+        await billing.require_minutes(user_id)
 
     planned = await _planned_call(body.scheduled_call_id, user_id, callee) if body.channel == "app" else None
 
@@ -1191,6 +1192,7 @@ class MeetingBody(BaseModel):
     title: str | None = Field(default=None, max_length=80)
     # Find the commitments made in the meeting (each person reviews their own).
     track: bool = True
+    scheduled_call_id: str | None = Field(default=None, max_length=64)   # a booked meeting this starts
 
 
 @app.post("/v1/meetings")
@@ -1205,6 +1207,7 @@ async def start_meeting(body: MeetingBody, user_id: str = CurrentUser):
     invitees = list(dict.fromkeys(u for u in body.user_ids if u != user_id))
     if not invitees:
         raise HTTPException(422, "Add at least one other person.")
+    await billing.require_minutes(user_id)
     profiles = {p["id"]: p for p in await db.select("profiles", in_={"id": invitees})}
     missing = [u for u in invitees if u not in profiles]
     if missing:
@@ -1242,6 +1245,8 @@ async def start_meeting(body: MeetingBody, user_id: str = CurrentUser):
         await db.update("calls", {"status": "missed", "ended_at": now_iso(), "processing": "not_applicable"},
                         id=host_call["id"])
         raise HTTPException(409, "No one you invited can take a call right now.")
+    if planned := await _planned_call(body.scheduled_call_id, user_id, invitees[0] if len(invitees) == 1 else None):
+        await db.update("scheduled_calls", {"call_id": host_call["id"], "updated_at": now_iso()}, id=planned["id"])
     disclosure = None
     if employees:
         disclosure = ((org["recording_disclosure"] if org.get("announce_recording", True) else None)
@@ -1319,6 +1324,7 @@ async def _settle_meeting(room: str) -> None:
                 await db.update("calls", {"status": "missed", "ended_at": now, "processing": "not_applicable"},
                                 id=c["id"])
                 await _stop_ringing(c)
+    await billing.settle_room(room)
 
 
 @app.post("/v1/calls/{call_id}/end")
@@ -1337,6 +1343,7 @@ async def end_call(call_id: str, user_id: str = CurrentUser):
                 await _stop_ringing(c)
     if call.get("group_call"):
         await _settle_meeting(call["daily_room"])
+    await billing.settle_room(call["daily_room"])
     return {"ok": True}
 
 
@@ -1799,6 +1806,7 @@ async def bot_event(call_id: str, ev: BotEvent):
                 if not c.get("answered_at"):
                     patch["processing"] = "not_applicable"   # never joined: nothing of theirs to transcribe
                 await db.update("calls", patch, id=c["id"])
+        await billing.settle_room(call["daily_room"])
     return {"ok": True}
 
 
@@ -2269,7 +2277,8 @@ async def _planned_view(s: dict, user_id: str) -> dict:
             "name": s["to_name"] if out else await name_of(s["from_user"]),
             "user_id": s.get("to_user") if out else s["from_user"], "phone": s.get("phone") if out else None,
             "at": s["at"], "video": bool(s.get("video")), "status": s["status"], "response": s["response"],
-            "suggested_at": s.get("suggested_at"), "updated_at": s.get("updated_at") or s.get("created_at")}
+            "suggested_at": s.get("suggested_at"), "updated_at": s.get("updated_at") or s.get("created_at"),
+            "meeting": bool(s.get("meeting")), "appointment_id": s.get("appointment_id")}
 
 
 async def _tell(s: dict, to: str | None, title: str) -> None:
@@ -2292,6 +2301,8 @@ async def _planned_call_kept(call_id: str) -> None:
     """The planned call was answered: the promise is kept."""
     for s in await db.select("scheduled_calls", call_id=call_id, status="scheduled"):
         await db.update("scheduled_calls", {"status": "done", "updated_at": now_iso()}, id=s["id"])
+        if not s.get("commitment_id"):
+            continue                                       # a booked call: no promise to mark kept
         c = await db.get("commitments", id=s["commitment_id"])
         if not c or c["status"] in ("fulfilled", "cancelled"):
             continue
@@ -2304,6 +2315,7 @@ async def _planned_call_kept(call_id: str) -> None:
 
 async def _cancel_planned(s: dict, user_id: str) -> None:
     await db.update("scheduled_calls", {"status": "cancelled", "updated_at": now_iso()}, id=s["id"])
+    await booking.planned_call_cancelled(s, user_id)
     if s["response"] != "declined":
         await _tell(s, s.get("to_user"), f"{await name_of(s['from_user'])} cancelled the planned call")
 
@@ -2421,7 +2433,8 @@ async def change_planned_call(sid: str, body: PlannedPatch, user_id: str = Curre
         elif body.delay_minutes:
             # From now, not from the planned time: they press it while the phone is ringing.
             patch["at"] = (utcnow() + timedelta(minutes=body.delay_minutes)).isoformat()
-            await _move_commitment(s["commitment_id"], user_id, patch["at"])
+            if s.get("commitment_id"):
+                await _move_commitment(s["commitment_id"], user_id, patch["at"])
         else:
             raise HTTPException(422, "nothing to change")
         s = (await db.update("scheduled_calls", patch, id=sid))[0]
@@ -2436,6 +2449,8 @@ async def change_planned_call(sid: str, body: PlannedPatch, user_id: str = Curre
             raise HTTPException(422, "suggest a time")
         patch["suggested_at"] = _call_time(body.suggested_at)
     s = (await db.update("scheduled_calls", patch, id=sid))[0]
+    if body.response == "declined":
+        await booking.planned_call_cancelled(s, user_id)
     await _tell(s, s["from_user"], {"accepted": f"{me} is expecting your call",
                                     "suggested": f"{me} suggests another time for your call",
                                     "declined": f"{me} can't take the planned call"}[body.response])
@@ -2576,3 +2591,10 @@ async def simulate(call_id: str, user_id: str = CurrentUser):
         await db.update("calls", {"answered_at": call["started_at"], "status": "completed", "ended_at": now_iso()}, id=call_id)
     segs = [Segment(sp, text, i * 21000) for i, (sp, text) in enumerate(DEMO_TRANSCRIPT)]
     return await process_transcript(call_id, segs)
+
+
+# Booking calls on calendars, and minutes / billing (they use the helpers above).
+from . import billing, booking  # noqa: E402
+
+app.include_router(booking.router)
+app.include_router(billing.router)

@@ -9,6 +9,7 @@ import '../../core/theme.dart';
 import '../../models/models.dart';
 import '../../state/app_state.dart';
 import '../../widgets/common.dart';
+import '../billing/billing_screen.dart';
 
 class InCallScreen extends StatefulWidget {
   const InCallScreen({super.key});
@@ -49,8 +50,13 @@ class _InCallScreenState extends State<InCallScreen> with SingleTickerProviderSt
     calls.reviewReady.value = null;
     if (calls.phase == CallPhase.ended) calls.dismiss();
     app.refresh();
+    final err = calls.error;
+    final nav = Navigator.of(context);
     final route = ModalRoute.of(context);
-    if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
+    if (route != null && route.isActive) nav.removeRoute(route);
+    if (err != null && err.contains('Top up')) {
+      nav.push(MaterialPageRoute(builder: (_) => BillingScreen(reason: err)));
+    }
   }
 
   @override

@@ -412,7 +412,11 @@ Future<void> makePlannedCall(BuildContext context, String id) async {
     if (context.mounted) toast(context, 'Spoke to ${_first(p.name)}? Mark the commitment as kept.', icon: Icons.task_alt_rounded);
     return;
   }
-  await placeCall(context, name: p.name, calleeUserId: p.userId, video: p.video, scheduledCallId: id);
+  if (p.meeting) {
+    await placeMeeting(context, title: 'Meeting with ${_first(p.name)}', userIds: [p.userId!], video: p.video, scheduledCallId: id);
+  } else {
+    await placeCall(context, name: p.name, calleeUserId: p.userId, video: p.video, scheduledCallId: id);
+  }
   app.refresh();
 }
 

@@ -455,6 +455,9 @@ Two-phone app-to-app test:
 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | database (empty = in-memory demo) | — |
 | `SUPABASE_JWT_SECRET` | only for legacy HS256 projects (otherwise JWKS is used) | — |
 | `FCM_SERVICE_ACCOUNT_JSON` (or `FCM_SERVICE_ACCOUNT_FILE`) | push: the whole Firebase key file, pasted. Rings phones whose app is closed | — |
+| `PAYSTACK_SECRET_KEY` | card payments for call minutes. Empty = minutes counted, nobody stopped. Webhook: `<PUBLIC_URL>/webhooks/paystack` | — |
+| `FREE_MINUTES_PER_USER` / `FREE_POOL_MINUTES` / `FREE_POOL_RESERVE` | monthly free allowance, Daily's free pool, share of it free use may take | `60` / `10000` / `0.9` |
+| `BILLING_BUNDLES` / `LOW_BALANCE_MINUTES` | JSON `[{"id","name","naira","minutes"}]`; auto top-up threshold | built-in / `10` |
 | `REMINDER_LEAD_HOURS` / `SCHEDULER_INTERVAL_S` | accountability loop timing | `24` / `300` |
 | `LOG_LEVEL` | server log level | `INFO` |
 

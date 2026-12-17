@@ -105,6 +105,7 @@ class ApiBackend extends Backend {
         pstnCalls: (j['features'] as Map?)?['pstn_calls'] == true,
         inviteUrl: (j['features'] as Map?)?['invite_url'] as String?,
         push: (j['features'] as Map?)?['push'] == true,
+        billing: (j['features'] as Map?)?['billing'] == true,
       );
 
   @override
@@ -248,8 +249,62 @@ class ApiBackend extends Backend {
       _req('POST', '/v1/corporate/pin', body: {'current_pin': currentPin, 'new_pin': newPin});
 
   @override
-  Future<CallStart> startMeeting(List<String> userIds, {bool video = false}) async =>
-      CallStart.fromJson(await _req('POST', '/v1/meetings', body: {'user_ids': userIds, 'video': video}));
+  Future<CallStart> startMeeting(List<String> userIds, {bool video = false, String? scheduledCallId}) async =>
+      CallStart.fromJson(await _req('POST', '/v1/meetings',
+          body: {'user_ids': userIds, 'video': video, if (scheduledCallId != null) 'scheduled_call_id': scheduledCallId}));
+
+  @override
+  Future<Availability> myAvailability() async => Availability.fromJson(await _req('GET', '/v1/availability'));
+
+  @override
+  Future<Availability> saveAvailability(Availability a) async =>
+      Availability.fromJson(await _req('PUT', '/v1/availability', body: a.toJson()));
+
+  @override
+  Future<void> saveBusy(List<(DateTime, DateTime)> busy) async => _req('PUT', '/v1/availability/busy', body: {
+        'busy': [for (final (s, e) in busy) [s.toUtc().toIso8601String(), e.toUtc().toIso8601String()]],
+      });
+
+  @override
+  Future<FreeCalendar> freeCalendar(String userId, {int minutes = 30}) async =>
+      FreeCalendar.fromJson(await _req('GET', '/v1/users/$userId/calendar', query: {'minutes': '$minutes'}));
+
+  @override
+  Future<Appointment> book(String userId, {required DateTime start, required int minutes, required String kind, String? note}) async =>
+      Appointment.fromJson(await _req('POST', '/v1/users/$userId/appointments', body: {
+        'start': start.toUtc().toIso8601String(),
+        'minutes': minutes,
+        'kind': kind,
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+      }));
+
+  @override
+  Future<List<Appointment>> appointments() async =>
+      [for (final j in await _req('GET', '/v1/appointments')) Appointment.fromJson(j)];
+
+  @override
+  Future<Appointment> answerAppointment(String id, String action) async =>
+      Appointment.fromJson(await _req('PATCH', '/v1/appointments/$id', body: {'action': action}));
+
+  @override
+  Future<BillingSummary?> billing() async => BillingSummary(await _req('GET', '/v1/billing'));
+
+  @override
+  Future<(String, String)> startTopUp(String bundle, {bool saveCard = true}) async {
+    final j = await _req('POST', '/v1/billing/topup', body: {'bundle': bundle, 'save_card': saveCard});
+    return (j['reference'] as String, j['authorization_url'] as String);
+  }
+
+  @override
+  Future<String> paymentStatus(String reference) async =>
+      (await _req('GET', '/v1/billing/payments/$reference'))['status'] as String;
+
+  @override
+  Future<BillingSummary?> setAutoTopUp(bool on, {String? bundle}) async =>
+      BillingSummary(await _req('POST', '/v1/billing/auto', body: {'on': on, if (bundle != null) 'bundle': bundle}));
+
+  @override
+  Future<BillingSummary?> forgetCard() async => BillingSummary(await _req('DELETE', '/v1/billing/card'));
 
   @override
   Future<List<Commitment>> scanChat(String conversationId) async {

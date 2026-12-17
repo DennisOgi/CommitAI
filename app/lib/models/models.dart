@@ -570,7 +570,10 @@ class Dashboard {
 
 /// Snapshot of who I am right now.
 class Session {
-  Session({required this.profile, required this.mode, this.membership, this.organization, this.pstnCalls = false, this.inviteUrl, this.push = false});
+  Session({required this.profile, required this.mode, this.membership, this.organization, this.pstnCalls = false, this.inviteUrl, this.push = false, this.billing = false});
+
+  /// Calls use minutes (free each month, then prepaid). False: calls are free for now.
+  final bool billing;
 
   /// The server can reach this phone while the app is closed (Firebase is set up there).
   final bool push;

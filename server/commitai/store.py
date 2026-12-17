@@ -57,7 +57,13 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
     "calls": {"status": "ringing", "processing": "not_applicable", "consent_announced": False},
     "commitments": {"status": "pending_review", "owner": "employee", "category": "other",
                     "priority": "medium", "confidence": 0.8, "confirmed_by_employee": False},
-    "scheduled_calls": {"status": "scheduled", "response": "pending", "video": False},
+    "scheduled_calls": {"status": "scheduled", "response": "pending", "video": False, "meeting": False},
+    "availability": {"timezone": "Africa/Lagos", "weekly": {}, "overrides": {}, "busy": [], "days_ahead": 30,
+                     "min_notice_hours": 2, "open": True},
+    "appointments": {"status": "pending"},
+    "billing_ledger": {"free_seconds": 0, "paid_seconds": 0, "pool_seconds": 0, "amount_kobo": 0},
+    "payments": {"status": "pending", "auto": False},
+    "wallets": {"auto_topup": False},
 }
 _IDENTITY = {"transcript_segments", "commitment_events"}
 
@@ -118,7 +124,8 @@ class MemoryStore(Store):
 
 class SupabaseStore(Store):
     PAGE = 1000
-    _KEY = {"presence": "user_id", "chat_scans": "user_id", "chat_blocks": "blocker"}   # tables whose primary key isn't "id"
+    _KEY = {"presence": "user_id", "chat_scans": "user_id", "chat_blocks": "blocker",
+            "availability": "user_id", "wallets": "user_id", "payments": "reference"}   # tables whose primary key isn't "id"
 
     def __init__(self, url: str, service_key: str) -> None:
         self._http = httpx.AsyncClient(

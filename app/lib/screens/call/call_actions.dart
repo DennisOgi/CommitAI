@@ -27,7 +27,8 @@ Future<void> showCallChoice(BuildContext context,
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: Text('Call ${name.split(' ').first}', style: AppType.display(20, weight: FontWeight.w600)),
           ),
-          option(sheet, Icons.call_rounded, 'Voice call', 'Over the internet \u00b7 free', false),
+          option(sheet, Icons.call_rounded, 'Voice call',
+              AppScope.read(context).session?.billing == true ? 'Over the internet · uses your minutes' : 'Over the internet \u00b7 free', false),
           option(sheet, Icons.videocam_rounded, 'Video call', 'Face to face \u00b7 free', true),
         ]),
       ),
@@ -36,13 +37,14 @@ Future<void> showCallChoice(BuildContext context,
 }
 
 /// Start a meeting (conference call) and open the call screen.
-Future<void> placeMeeting(BuildContext context, {required String title, required List<String> userIds, bool video = false}) async {
+Future<void> placeMeeting(BuildContext context,
+    {required String title, required List<String> userIds, bool video = false, String? scheduledCallId}) async {
   final app = AppScope.read(context);
   final calls = app.calls!;
   if (calls.busy) return;
   final nav = Navigator.of(context);
   nav.push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => const InCallScreen()));
-  await calls.startMeeting(title: title, userIds: userIds, video: video);
+  await calls.startMeeting(title: title, userIds: userIds, video: video, scheduledCallId: scheduledCallId);
 }
 
 /// "Calls to regular phone numbers are coming soon."

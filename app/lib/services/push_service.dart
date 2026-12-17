@@ -145,6 +145,8 @@ class PushService {
       'chat_message' when d['conversation_id'] != null => 'chat:${d['conversation_id']}|${d['sender_id'] ?? ''}|${d['sender_name'] ?? 'Chat'}',
       'review_call' when d['call_id'] != null => 'review:${d['call_id']}',
       'scheduled_call' when d['id'] != null => 'plan:${d['id']}',
+      'appointment' => 'agenda:',
+      'billing' => 'billing:',
       _ => null,
     };
     if (payload == null) return;

@@ -31,6 +31,13 @@ services:
       # settings → Service accounts → Generate new private key). Empty = off.
       - key: FCM_SERVICE_ACCOUNT_JSON
         sync: false
+      # Card payments for call minutes (Paystack → Settings → API Keys & Webhooks). Empty = minutes are
+      # counted but nobody is stopped from calling. Set the webhook URL there to
+      # https://<this service>/webhooks/paystack
+      - key: PAYSTACK_SECRET_KEY
+        sync: false
+      - key: FREE_MINUTES_PER_USER
+        value: "60"
       - key: LOG_LEVEL
         value: INFO
       # Set to this service's own https address after the first deploy,

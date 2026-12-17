@@ -208,7 +208,7 @@ class CallController extends ChangeNotifier {
   }
 
   /// Start a meeting with up to 5 people on Commit Call.
-  Future<String?> startMeeting({required String title, required List<String> userIds, bool video = false}) async {
+  Future<String?> startMeeting({required String title, required List<String> userIds, bool video = false, String? scheduledCallId}) async {
     if (busy || !await _micOk()) return error;
     if (video && !await _cameraOk()) return error;
     _reset();
@@ -223,7 +223,7 @@ class CallController extends ChangeNotifier {
     final attempt = ++_attempt;
     notifyListeners();
     try {
-      final start = await backend.startMeeting(userIds, video: video);
+      final start = await backend.startMeeting(userIds, video: video, scheduledCallId: scheduledCallId);
       if (_abandoned(attempt)) {
         await _abandon(start.call.id);
         return null;

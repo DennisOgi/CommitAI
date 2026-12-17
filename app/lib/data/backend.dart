@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+export '../models/booking.dart';
+import '../models/booking.dart';
 import '../models/models.dart';
 
 /// An incoming call surfaced to the UI (from FCM push, or the demo simulator).
@@ -91,7 +93,7 @@ abstract class Backend {
   Future<void> flagMoment(String callId, int offsetMs) async {}
 
   /// Start a meeting with up to 5 people on Commit Call (voice or video).
-  Future<CallStart> startMeeting(List<String> userIds, {bool video = false}) async =>
+  Future<CallStart> startMeeting(List<String> userIds, {bool video = false, String? scheduledCallId}) async =>
       throw UnsupportedError('Meetings need a Commit Call account.');
 
   /// Look for commitments in the messages of a chat not scanned yet. Returns what was found
@@ -123,6 +125,33 @@ abstract class Backend {
   /// Accept / suggest / decline one made to me, or cancel / delay one of mine.
   Future<PlannedCall> changePlannedCall(String id, Map<String, dynamic> change) async =>
       throw UnsupportedError('Planned calls need a Commit Call account.');
+
+  // ---- Booking calls on calendars ----
+  Future<Availability> myAvailability() async => Availability();
+  Future<Availability> saveAvailability(Availability a) async => throw UnsupportedError('Needs a Commit Call account.');
+
+  /// Busy times from the phone's calendar ([start, end] only, never titles).
+  Future<void> saveBusy(List<(DateTime, DateTime)> busy) async {}
+  Future<FreeCalendar> freeCalendar(String userId, {int minutes = 30}) async =>
+      throw UnsupportedError('Needs a Commit Call account.');
+  Future<Appointment> book(String userId, {required DateTime start, required int minutes, required String kind, String? note}) async =>
+      throw UnsupportedError('Needs a Commit Call account.');
+  Future<List<Appointment>> appointments() async => const [];
+
+  /// confirm | decline | cancel
+  Future<Appointment> answerAppointment(String id, String action) async => throw UnsupportedError('Needs a Commit Call account.');
+
+  // ---- Minutes and billing ----
+  Future<BillingSummary?> billing() async => null;
+
+  /// Starts a card payment: returns (reference, page to open).
+  Future<(String, String)> startTopUp(String bundle, {bool saveCard = true}) async =>
+      throw UnsupportedError('Needs a Commit Call account.');
+
+  /// success | pending | failed
+  Future<String> paymentStatus(String reference) async => 'failed';
+  Future<BillingSummary?> setAutoTopUp(bool on, {String? bundle}) async => null;
+  Future<BillingSummary?> forgetCard() async => null;
 
   // ---- Company onboarding (not available in the demo) ----
   Never _noDemo() => throw UnsupportedError('Not available in the demo.');

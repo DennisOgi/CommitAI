@@ -7,6 +7,8 @@ import 'screens/auth/welcome_screen.dart';
 import 'agenda/agenda.dart';
 import 'models/models.dart';
 import 'screens/agenda/reminder_call_screen.dart';
+import 'screens/agenda/agenda_screen.dart';
+import 'screens/billing/billing_screen.dart';
 import 'screens/call/in_call_screen.dart';
 import 'screens/call/incoming_call_screen.dart';
 import 'screens/commitments/commitment_detail_screen.dart';
@@ -47,6 +49,10 @@ class _CommitAppState extends State<CommitApp> with WidgetsBindingObserver {
         _onReminder(payload, action);
         return;
       }
+      if (payload.startsWith('agenda:') || payload.startsWith('billing:')) {
+        _openPage(payload.startsWith('agenda:') ? const AgendaScreen() : const BillingScreen());
+        return;
+      }
       if (payload.startsWith('plan:')) {
         _openPlanned(payload.substring(5));
         return;
@@ -59,6 +65,10 @@ class _CommitAppState extends State<CommitApp> with WidgetsBindingObserver {
     PushService.onNews = (type) {
       if (type == 'review_call') state.checkNewReviews();
       if (type == 'scheduled_call') state.syncPlannedCalls();
+      if (type == 'appointment') {
+        state.syncAppointments();
+        state.syncPlannedCalls();
+      }
     };
     state.addListener(_onState);
   }
@@ -90,6 +100,12 @@ class _CommitAppState extends State<CommitApp> with WidgetsBindingObserver {
     }
     if (state.status != AuthStatus.ready) return null;
     return navigatorKey.currentState?.overlay?.context;
+  }
+
+  Future<void> _openPage(Widget page) async {
+    if (await _ready() == null) return;
+    await state.syncAppointments();
+    navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => page));
   }
 
   /// News about a planned call was tapped: show it, with what can be done.
